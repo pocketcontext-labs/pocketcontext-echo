@@ -1,0 +1,30 @@
+{
+  "name": "Echo",
+  "short_name": "Echo",
+  "description": "PocketContext Echo: personal passive WhatsApp Web memory archive and MCP.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#275d45",
+  "theme_color": "#275d45",
+  "icons": [
+    {
+      "src": "/icon-192.png?v=31cdcd4135",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png?v=31cdcd4135",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png?v=31cdcd4135",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

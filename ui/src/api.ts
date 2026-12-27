@@ -1,0 +1,299 @@
+import PocketBase, { LocalAuthStore } from "pocketbase";
+
+const STORAGE_KEY = "pocketcontext.echo.reader.auth";
+const LOCAL_EMAIL = "account@local.invalid";
+
+export const pb = new PocketBase(
+  typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8110",
+  new LocalAuthStore(STORAGE_KEY),
+);
+pb.autoCancellation(false);
+
+export type AuthMode = "password" | "email";
+
+export interface AuthModeInfo {
+  mode: AuthMode;
+  identitySignIn: boolean;
+}
+
+export interface EchoContact {
+  id: string;
+  natural_key: string;
+  jid: string;
+  phone: string;
+  full_name: string;
+  push_name: string;
+  about: string;
+  notes: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  created: string;
+  updated: string;
+}
+
+export interface EchoChat {
+  id: string;
+  natural_key: string;
+  chat_key: string;
+  jid: string;
+  chat_type: "dm" | "group" | "community" | "broadcast" | string;
+  title: string;
+  participant_names: string;
+  description: string;
+  last_message_at: string;
+  last_message_preview: string;
+  message_count: number;
+  notes: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  created: string;
+  updated: string;
+}
+
+export interface EchoMessage {
+  id: string;
+  natural_key: string;
+  chat_id: string;
+  chat_title: string;
+  message_uid: string;
+  sender_contact_id: string;
+  sender_name: string;
+  body: string;
+  quoted_sender: string;
+  quoted_body: string;
+  media_type: string;
+  sent_at: string;
+  sent_precision: string;
+  is_from_me: boolean;
+  source: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  created: string;
+  updated: string;
+}
+
+export interface EchoIngestRun {
+  id: string;
+  source: string;
+  surface: string;
+  items_received: number;
+  items_upserted: number;
+  items_skipped: number;
+  page_url: string;
+  created: string;
+}
+
+export interface EchoTokenMeta {
+  id: string;
+  label: string;
+  token_prefix: string;
+  last_used_at: string;
+  revoked_at: string;
+  created: string;
+  active: boolean;
+}
+
+export interface StatsOverview {
+  contacts: number;
+  chats: number;
+  dm_chats: number;
+  group_chats: number;
+  messages: number;
+  ingest_runs: number;
+  active_tokens: number;
+  recent_runs: EchoIngestRun[];
+}
+
+export interface SearchHit {
+  id: string;
+  score?: number;
+  snippet?: string;
+}
+
+export interface SearchResponse {
+  index: string;
+  hits: SearchHit[];
+  truncated: boolean;
+  generation?: string;
+}
+
+export interface ImportChatResponse {
+  ok: boolean;
+  chat_title: string;
+  chat_type: string;
+  parsed_messages: number;
+  system_skipped: number;
+  participant_names: string[];
+  ingest: {
+    ok: boolean;
+    run_id: string;
+    items_received: number;
+    items_upserted: number;
+    items_skipped: number;
+    contacts_upserted: number;
+    chats_upserted: number;
+    messages_upserted: number;
+  };
+}
+
+export function errorMessage(err: unknown): string {
+  if (!err) return "Something went wrong.";
+  if (typeof err === "string") return err;
+  if (typeof err === "object") {
+    const anyErr = err as { response?: { message?: string }; message?: string };
+    if (anyErr.response?.message) return anyErr.response.message;
+    if (anyErr.message) return anyErr.message;
+  }
+  return "Request failed.";
+}
+
+async function authedJSON<T>(path: string, body?: unknown, method = "POST"): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (pb.authStore.token) {
+    headers["Authorization"] = pb.authStore.token;
+  }
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  const resp = await fetch(path, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    credentials: "same-origin",
+  });
+  const text = await resp.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = { message: text };
+  }
+  if (!resp.ok) {
+    if (resp.status === 401) {
+      pb.authStore.clear();
+    }
+    const msg =
+      (parsed && typeof parsed === "object" && "message" in parsed && typeof (parsed as { message: unknown }).message === "string"
+        ? (parsed as { message: string }).message
+        : "") || `HTTP ${resp.status}`;
+    throw new Error(msg);
+  }
+  return parsed as T;
+}
+
+export const api = {
+  isSignedIn(): boolean {
+    return pb.authStore.isValid;
+  },
+
+  onAuthChange(cb: () => void): () => void {
+    return pb.authStore.onChange(() => cb());
+  },
+
+  signOut(): void {
+    pb.authStore.clear();
+  },
+
+  async refreshAuth(): Promise<boolean> {
+    if (!pb.authStore.token) return false;
+    try {
+      await pb.collection("users").authRefresh();
+      return pb.authStore.isValid;
+    } catch {
+      pb.authStore.clear();
+      return false;
+    }
+  },
+
+  async loginMode(): Promise<AuthModeInfo> {
+    const resp = await fetch("/api/bundle/auth-mode", { credentials: "same-origin" });
+    if (!resp.ok) return { mode: "password", identitySignIn: false };
+    const data = (await resp.json()) as { mode?: string; identitySignIn?: boolean; identity_sign_in?: boolean };
+    return {
+      mode: data.mode === "email" ? "email" : "password",
+      identitySignIn: Boolean(data.identitySignIn ?? data.identity_sign_in),
+    };
+  },
+
+  async loginPassword(password: string): Promise<void> {
+    await pb.collection("users").authWithPassword(LOCAL_EMAIL, password);
+  },
+
+  async loginCode(code: string): Promise<void> {
+    const data = await authedJSON<{ token: string; record: Record<string, unknown> }>("/api/bundle/redeem", {
+      code: code.trim(),
+    });
+    pb.authStore.save(data.token, data.record as never);
+  },
+
+  async loginWithDrop(code: string, state: string): Promise<void> {
+    const data = await authedJSON<{ token: string; record: Record<string, unknown> }>("/api/drop/sign-in", {
+      code,
+      state,
+    });
+    pb.authStore.save(data.token, data.record as never);
+  },
+
+  async requestEmailLogin(email: string): Promise<string> {
+    const res = await pb.collection("users").requestOTP(email.trim());
+    return res.otpId;
+  },
+
+  async loginEmailCode(otpId: string, code: string): Promise<void> {
+    await pb.collection("users").authWithOTP(otpId, code.trim());
+  },
+
+  async loginEmailLink(otpId: string, token: string): Promise<void> {
+    await pb.collection("users").authWithOTP(otpId, token.trim());
+  },
+
+  read<T>(op: string, input: Record<string, unknown> = {}): Promise<T> {
+    return authedJSON<T>("/api/echo/read", { op, input });
+  },
+
+  write<T>(op: string, input: Record<string, unknown> = {}): Promise<T> {
+    return authedJSON<T>("/api/echo/write", { op, input });
+  },
+
+  search(index: "messages" | "chats" | "contacts", query: string, limit = 20): Promise<SearchResponse> {
+    return authedJSON<SearchResponse>("/api/context/search", { index, query, limit });
+  },
+
+  async importChatFile(file: File, chatTitle: string, myName: string): Promise<ImportChatResponse> {
+    const form = new FormData();
+    form.append("file", file);
+    if (chatTitle.trim()) form.append("chat_title", chatTitle.trim());
+    if (myName.trim()) form.append("my_name", myName.trim());
+    const headers: Record<string, string> = {};
+    if (pb.authStore.token) headers["Authorization"] = pb.authStore.token;
+    const resp = await fetch("/api/echo/import-chat", {
+      method: "POST",
+      headers,
+      body: form,
+      credentials: "same-origin",
+    });
+    const data = (await resp.json()) as ImportChatResponse & { message?: string };
+    if (!resp.ok) {
+      throw new Error(data.message || `Import failed (HTTP ${resp.status})`);
+    }
+    return data;
+  },
+
+  async downloadPortableBackup(): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (pb.authStore.token) headers["Authorization"] = pb.authStore.token;
+    const resp = await fetch("/api/echo/portable-backup", { headers, credentials: "same-origin" });
+    if (!resp.ok) {
+      throw new Error(`Backup download failed (HTTP ${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `pocketcontext-echo-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+};

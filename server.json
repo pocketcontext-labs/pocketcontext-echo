@@ -1,0 +1,120 @@
+{
+  "authCollection": "users",
+  "timeoutMs": 2000,
+  "maxRows": 500,
+  "maxBytes": 1048576,
+  "public": {
+    "collections": [
+      "contacts",
+      "chats",
+      "messages",
+      "ingest_runs"
+    ]
+  },
+  "tables": {
+    "contacts": [
+      "id",
+      "natural_key",
+      "jid",
+      "phone",
+      "full_name",
+      "push_name",
+      "about",
+      "notes",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "chats": [
+      "id",
+      "natural_key",
+      "chat_key",
+      "jid",
+      "chat_type",
+      "title",
+      "participant_names",
+      "description",
+      "last_message_at",
+      "last_message_preview",
+      "message_count",
+      "notes",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "messages": [
+      "id",
+      "natural_key",
+      "chat_id",
+      "message_uid",
+      "sender_contact_id",
+      "sender_name",
+      "body",
+      "quoted_sender",
+      "quoted_body",
+      "media_type",
+      "sent_at",
+      "sent_precision",
+      "is_from_me",
+      "source",
+      "first_seen_at",
+      "last_seen_at",
+      "created",
+      "updated"
+    ],
+    "ingest_runs": [
+      "id",
+      "source",
+      "surface",
+      "items_received",
+      "items_upserted",
+      "items_skipped",
+      "page_url",
+      "created"
+    ]
+  },
+  "search": {
+    "maxIndexBytes": 8388608,
+    "cacheBytes": 67108864,
+    "indexes": {
+      "contacts": {
+        "collection": "contacts",
+        "columns": [
+          "full_name",
+          "push_name",
+          "phone",
+          "jid",
+          "about",
+          "notes"
+        ],
+        "snippetColumn": "about",
+        "weights": [4.0, 3.0, 2.5, 1.0, 2.0, 2.0]
+      },
+      "chats": {
+        "collection": "chats",
+        "columns": [
+          "title",
+          "participant_names",
+          "description",
+          "last_message_preview",
+          "notes"
+        ],
+        "snippetColumn": "last_message_preview",
+        "weights": [4.0, 2.5, 2.0, 1.5, 2.0]
+      },
+      "messages": {
+        "collection": "messages",
+        "columns": [
+          "sender_name",
+          "body",
+          "quoted_sender",
+          "quoted_body"
+        ],
+        "snippetColumn": "body",
+        "weights": [2.0, 4.0, 1.0, 1.5]
+      }
+    }
+  }
+}

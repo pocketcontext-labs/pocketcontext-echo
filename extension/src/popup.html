@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PocketContext Echo</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --pc-bg: #f8f9fa;
+        --pc-surface: #ffffff;
+        --pc-surface-subtle: #f1f3f5;
+        --pc-border: #e2e6ea;
+        --pc-border-strong: #cbd2d9;
+        --pc-text: #182026;
+        --pc-text-muted: #5c6b77;
+        --pc-accent: #275d45;
+        --pc-accent-hover: #1f4c38;
+        --pc-accent-text: #ffffff;
+        --pc-accent-soft: #e9f2ee;
+        --pc-danger: #b42318;
+        --pc-danger-soft: #fef3f2;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --pc-bg: #111518;
+          --pc-surface: #181d21;
+          --pc-surface-subtle: #20272d;
+          --pc-border: #2c353d;
+          --pc-border-strong: #3d4954;
+          --pc-text: #eef2f5;
+          --pc-text-muted: #98a6b3;
+          --pc-accent: #4c9a76;
+          --pc-accent-hover: #5db089;
+          --pc-accent-text: #0c1712;
+          --pc-accent-soft: #1a2d24;
+          --pc-danger: #f97066;
+          --pc-danger-soft: #2e1717;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        width: 340px;
+        background: var(--pc-bg);
+        color: var(--pc-text);
+        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 13px;
+        line-height: 1.4;
+      }
+      .wrap {
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .brand-name {
+        font-weight: 600;
+        font-size: 14px;
+        letter-spacing: -0.01em;
+      }
+      .brand-sub {
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--pc-accent);
+        margin-left: 4px;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--pc-accent-soft);
+        color: var(--pc-accent);
+      }
+      .card {
+        background: var(--pc-surface);
+        border: 1px solid var(--pc-border);
+        border-radius: 10px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--pc-text-muted);
+      }
+      input {
+        width: 100%;
+        padding: 7px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--pc-border-strong);
+        background: var(--pc-surface);
+        color: var(--pc-text);
+        font-size: 12px;
+        font-family: inherit;
+      }
+      input.mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      input:focus {
+        outline: 2px solid var(--pc-accent);
+        outline-offset: -1px;
+        border-color: var(--pc-accent);
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      button {
+        flex: 1;
+        padding: 7px 10px;
+        border-radius: 7px;
+        border: 1px solid transparent;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      button.primary {
+        background: var(--pc-accent);
+        color: var(--pc-accent-text);
+      }
+      button.primary:hover {
+        background: var(--pc-accent-hover);
+      }
+      button.secondary {
+        background: var(--pc-surface);
+        color: var(--pc-text);
+        border-color: var(--pc-border-strong);
+      }
+      button.secondary:hover {
+        background: var(--pc-surface-subtle);
+      }
+      .status-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        font-size: 11px;
+      }
+      .stat-box {
+        background: var(--pc-surface-subtle);
+        border-radius: 7px;
+        padding: 7px 9px;
+      }
+      .stat-label {
+        color: var(--pc-text-muted);
+        font-size: 10px;
+      }
+      .stat-val {
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .msg {
+        font-size: 11px;
+        padding: 7px 9px;
+        border-radius: 7px;
+        display: none;
+      }
+      .msg.show {
+        display: block;
+      }
+      .msg.ok {
+        background: var(--pc-accent-soft);
+        color: var(--pc-accent);
+      }
+      .msg.err {
+        background: var(--pc-danger-soft);
+        color: var(--pc-danger);
+      }
+      .footnote {
+        font-size: 10.5px;
+        color: var(--pc-text-muted);
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="header">
+        <div class="brand">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true">
+            <rect x="2" y="2" width="28" height="28" rx="8" fill="var(--pc-accent)" />
+            <path d="M10.1 7.8h5.5a2.6 2.6 0 0 1 2.6 2.6v3.8a2.6 2.6 0 0 1-2.6 2.6h-3.5l-2.6 2.4v-2.4h-.2a2.1 2.1 0 0 1-1.9-2.1v-4.3a2.6 2.6 0 0 1 2.7-2.6Z" fill="none" stroke="var(--pc-accent-text)" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M21.4 9.7a4.2 4.2 0 0 1 0 5.2" fill="none" stroke="var(--pc-accent-text)" stroke-width="2.1" stroke-linecap="round" />
+            <path d="M24.1 7.9a6.8 6.8 0 0 1 0 8.8" fill="none" stroke="var(--pc-accent-text)" stroke-width="1.85" stroke-linecap="round" opacity="0.72" />
+            <rect x="7.5" y="23.4" width="11.5" height="2.4" rx="1.2" fill="var(--pc-accent-text)" opacity="0.78" />
+            <circle cx="22.5" cy="24.6" r="1.55" fill="var(--pc-accent-text)" />
+          </svg>
+          <div>
+            <span class="brand-name">PocketContext</span>
+            <span class="brand-sub">ECHO</span>
+          </div>
+        </div>
+        <span class="badge" id="modeBadge">Passive</span>
+      </div>
+
+      <div class="card">
+        <label>
+          Echo Server URL
+          <input id="serverUrl" type="url" placeholder="https://echo.bigconfig.website" />
+        </label>
+        <label>
+          Write-Only Ingest Token
+          <input id="ingestToken" type="password" class="mono" placeholder="echo_ing_..." />
+        </label>
+        <div class="row">
+          <button id="saveBtn" class="primary" type="button">Save</button>
+          <button id="testBtn" class="secondary" type="button">Test connection</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="status-grid">
+          <div class="stat-box">
+            <div class="stat-label">Items sent</div>
+            <div class="stat-val" id="sentCount">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Queued</div>
+            <div class="stat-val" id="queuedCount">0</div>
+          </div>
+        </div>
+        <div class="row">
+          <button id="syncBtn" class="secondary" type="button">Sync now</button>
+          <button id="pauseBtn" class="secondary" type="button">Pause</button>
+          <button id="debugBtn" class="secondary" type="button">Copy debug</button>
+        </div>
+      </div>
+
+      <div id="feedback" class="msg"></div>
+
+      <p class="footnote">
+        100% passive DOM reader on <code>web.whatsapp.com</code>. Zero clicks, zero auto-scroll, zero DOM mutations.
+      </p>
+    </div>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

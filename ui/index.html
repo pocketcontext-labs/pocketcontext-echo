@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PocketContext Echo</title>
+    <meta name="description" content="Personal passive WhatsApp Web memory archive, search, and remote MCP." />
+    <meta name="theme-color" content="#f8f9fa" />
+    <link rel="icon" href="/favicon.ico?v=31cdcd4135" sizes="any" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=31cdcd4135" />
+    <link rel="manifest" href="/manifest.webmanifest?v=31cdcd4135" />
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("pocketcontext.echo.color-scheme");
+          const dark = saved === "dark" || (!saved && matchMedia("(prefers-color-scheme: dark)").matches);
+          const scheme = dark ? "dark" : "light";
+          document.documentElement.dataset.colorScheme = scheme;
+          document.documentElement.dataset.theme = scheme;
+          const m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute("content", dark ? "#111518" : "#f8f9fa");
+        } catch {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
