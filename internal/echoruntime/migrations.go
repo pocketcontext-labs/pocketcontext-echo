@@ -37,6 +37,68 @@ func init() {
 	core.AppMigrations.Register(migrate1810900800EchoNormalizeExtensionSource, func(app core.App) error {
 		return errors.New("Echo schema rollback requires a deliberate backup restore.")
 	}, "1810900800_echo_normalize_extension_source.js")
+	core.AppMigrations.Register(migrate1810900900EchoMirrorTextFieldLimits, func(app core.App) error {
+		return errors.New("Echo schema rollback requires a deliberate backup restore.")
+	}, "1810900900_echo_mirror_textfield_limits.js")
+}
+
+// migrate1810900900EchoMirrorTextFieldLimits ensures every large text, JSON,
+// and inline media column declares an explicit TextField.Max above PocketBase's
+// implicit 5000-character default (verified by mirror.CheckTextFieldLimits).
+func migrate1810900900EchoMirrorTextFieldLimits(app core.App) error {
+	setTextMax := func(colName string, limits map[string]int) error {
+		col, err := app.FindCollectionByNameOrId(colName)
+		if err != nil || col == nil {
+			return err
+		}
+		changed := false
+		for fieldName, maxLen := range limits {
+			if tf, ok := col.Fields.GetByName(fieldName).(*core.TextField); ok && tf != nil {
+				if tf.Max < maxLen {
+					tf.Max = maxLen
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			return nil
+		}
+		return app.Save(col)
+	}
+
+	if err := setTextMax("contacts", map[string]int{
+		"about":       16384,
+		"avatar_data": 65536,
+		"notes":       16384,
+	}); err != nil {
+		return err
+	}
+	if err := setTextMax("chats", map[string]int{
+		"description": 16384,
+		"avatar_data": 65536,
+		"notes":       16384,
+	}); err != nil {
+		return err
+	}
+	if err := setTextMax("messages", map[string]int{
+		"body":             32768,
+		"quoted_body":      16384,
+		"media_thumb_data": 131072,
+	}); err != nil {
+		return err
+	}
+	if err := setTextMax("chat_members", map[string]int{
+		"about":       16384,
+		"avatar_data": 65536,
+	}); err != nil {
+		return err
+	}
+	if err := setTextMax("echo_settings", map[string]int{
+		"value_json": 65536,
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // migrate1810900800EchoNormalizeExtensionSource aligns legacy "whatsapp_dom"

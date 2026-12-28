@@ -12,6 +12,11 @@ for (const sz of [16, 48, 128]) {
   cpSync(src, `dist/icons/icon${sz}.png`);
 }
 
+const devHotReload = process.env.DEV_HOT_RELOAD === "1" ? "1" : "0";
+const define = {
+  "process.env.DEV_HOT_RELOAD": JSON.stringify(devHotReload),
+};
+
 // Build passive content script as IIFE so it never leaks globals into WhatsApp Web.
 await esbuild.build({
   entryPoints: {
@@ -21,8 +26,9 @@ await esbuild.build({
   format: "iife",
   target: "chrome120",
   outdir: "dist",
-  minify: false,
+  minifySyntax: true,
   sourcemap: false,
+  define,
 });
 
 // Build service worker and popup as ESM modules.
@@ -35,8 +41,9 @@ await esbuild.build({
   format: "esm",
   target: "chrome120",
   outdir: "dist",
-  minify: false,
+  minifySyntax: true,
   sourcemap: false,
+  define,
 });
 
 cpSync("manifest.json", "dist/manifest.json");

@@ -13,6 +13,7 @@ import {
   inspectSidebarRows,
   type SidebarRowInfo,
 } from "./dom";
+import { safeRuntimeMessage } from "./kit";
 import type {
   AutopilotStepRequest,
   AutopilotStepResult,
@@ -184,13 +185,7 @@ function scanAndEnqueue(forceAll = false): PassiveDiagnostics {
       (toSend.members?.length || 0) > 0)
   ) {
     hydrateSameOriginAvatarsInBatch(toSend);
-    try {
-      chrome.runtime.sendMessage({ type: "ECHO_ENQUEUE_BATCH", batch: toSend }, () => {
-        void chrome.runtime.lastError;
-      });
-    } catch {
-      // Extension context may reload while tab stays open.
-    }
+    void safeRuntimeMessage(chrome.runtime, { type: "ECHO_ENQUEUE_BATCH", batch: toSend }, null);
   }
   return diagnostics;
 }
@@ -1281,13 +1276,7 @@ function notifyCheckPendingRefresh(): void {
   const now = Date.now();
   if (now - lastRefreshCheckMs < 2500) return;
   lastRefreshCheckMs = now;
-  try {
-    chrome.runtime.sendMessage({ type: "ECHO_CHECK_PENDING_REFRESH" }, () => {
-      void chrome.runtime.lastError;
-    });
-  } catch {
-    // ignore
-  }
+  void safeRuntimeMessage(chrome.runtime, { type: "ECHO_CHECK_PENDING_REFRESH" }, null);
 }
 
 window.setTimeout(() => notifyCheckPendingRefresh(), 1200);

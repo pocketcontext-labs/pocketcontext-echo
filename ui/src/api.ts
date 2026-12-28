@@ -1,4 +1,5 @@
 import PocketBase, { LocalAuthStore } from "pocketbase";
+import { retryReadFetch } from "./kit";
 
 const STORAGE_KEY = "pocketcontext.echo.reader.auth";
 const LOCAL_EMAIL = "account@local.invalid";
@@ -215,61 +216,41 @@ async function authedJSON<T>(
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
-  const maxAttempts = opts.retry ? 3 : 1;
-  const retryDelays = [350, 900];
-  let lastErr: unknown = null;
-
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      const resp = await fetch(path, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-        credentials: "same-origin",
-        keepalive: opts.keepalive,
-      });
-      if (
-        opts.retry &&
-        attempt < maxAttempts - 1 &&
-        (resp.status === 502 || resp.status === 503 || resp.status === 504)
-      ) {
-        await new Promise((r) => setTimeout(r, retryDelays[attempt] || 900));
-        continue;
-      }
-      const text = await resp.text();
-      let parsed: unknown = null;
-      try {
-        parsed = text ? JSON.parse(text) : null;
-      } catch {
-        parsed = { message: text };
-      }
-      if (!resp.ok) {
-        if (resp.status === 401) {
-          pb.authStore.clear();
-        }
-        const msg =
-          (parsed &&
-          typeof parsed === "object" &&
-          "message" in parsed &&
-          typeof (parsed as { message: unknown }).message === "string"
-            ? (parsed as { message: string }).message
-            : "") || `HTTP ${resp.status}`;
-        throw new Error(msg);
-      }
-      return parsed as T;
-    } catch (err) {
-      lastErr = err;
-      const isNetworkErr =
-        err instanceof TypeError ||
-        (err instanceof Error && /failed to fetch|networkerror|load failed/i.test(err.message));
-      if (opts.retry && isNetworkErr && attempt < maxAttempts - 1) {
-        await new Promise((r) => setTimeout(r, retryDelays[attempt] || 900));
-        continue;
-      }
-      throw err;
-    }
+  if (opts.retry) {
+    headers["X-PC-Idempotent-Read"] = "1";
   }
-  throw lastErr instanceof Error ? lastErr : new Error("Request failed.");
+
+  const resp = await retryReadFetch(path, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    credentials: "same-origin",
+    keepalive: opts.keepalive,
+    maxAttempts: opts.retry ? 3 : 1,
+    baseDelayMs: 350,
+  });
+
+  const text = await resp.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = { message: text };
+  }
+  if (!resp.ok) {
+    if (resp.status === 401) {
+      pb.authStore.clear();
+    }
+    const msg =
+      (parsed &&
+      typeof parsed === "object" &&
+      "message" in parsed &&
+      typeof (parsed as { message: unknown }).message === "string"
+        ? (parsed as { message: string }).message
+        : "") || `HTTP ${resp.status}`;
+    throw new Error(msg);
+  }
+  return parsed as T;
 }
 
 export const api = {
@@ -297,7 +278,7 @@ export const api = {
   },
 
   async loginMode(): Promise<AuthModeInfo> {
-    const resp = await fetch("/api/bundle/auth-mode", { credentials: "same-origin" });
+    const resp = await retryReadFetch("/api/bundle/auth-mode", { credentials: "same-origin" });
     if (!resp.ok) return { mode: "password", identitySignIn: false };
     const data = (await resp.json()) as { mode?: string; identitySignIn?: boolean; identity_sign_in?: boolean };
     return {

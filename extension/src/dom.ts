@@ -1,3 +1,8 @@
+import {
+  extractCleanTextWithEmoji,
+  parseLocaleNumericDate,
+  stripLeakedIconTokens,
+} from "./kit";
 import type {
   IngestBatchPayload,
   IngestChat,
@@ -536,6 +541,9 @@ function detectMediaType(row: ElementLike): string {
     if (
       icon.includes("video-call") ||
       icon.includes("voice-call") ||
+      icon.includes("call-video") ||
+      icon.includes("call-voice") ||
+      icon.includes("ic-call") ||
       icon.includes("call-log") ||
       icon.includes("missed-call") ||
       icon === "call" ||
@@ -702,6 +710,19 @@ export function parseSidebarTimestamp(
   }
 
   // 4. Calendar date: "12/17/2026", "17/12/2026", "17.12.2026", "2026-12-17"
+  const parsedLocale = parseLocaleNumericDate(norm, dateOrder ?? "AUTO", now);
+  if (parsedLocale) {
+    const dt = new Date(
+      parsedLocale.getFullYear(),
+      parsedLocale.getMonth(),
+      parsedLocale.getDate(),
+      12,
+      0,
+      0,
+      0,
+    );
+    return dt.toISOString().replace(/\.\d{3}Z$/, "Z");
+  }
   const dateMatch = /^(\d{1,4})[/.\-](\d{1,2})[/.\-](\d{2,4})$/.exec(norm);
   if (dateMatch) {
     const a = Number(dateMatch[1]);
@@ -1011,7 +1032,14 @@ function elementContains(parent: ElementLike, child: ElementLike): boolean {
 }
 
 function extractTextWithEmojiFallback(el: ElementLike): string {
-  const txt = cleanText(el.textContent);
+  // Real DOM Node: use shared kit extractor to preserve inline emoji <img> alt
+  // text alongside prose and strip <svg><title> icon labels automatically.
+  const maybeNode = el as unknown as Node;
+  if (typeof maybeNode.nodeType === "number" && maybeNode.childNodes) {
+    const cleaned = cleanText(extractCleanTextWithEmoji(maybeNode));
+    if (cleaned) return cleaned;
+  }
+  const txt = stripLeakedIconTokens(cleanText(el.textContent));
   if (txt) return txt;
   // Emoji-only messages in WhatsApp Web often render as <img alt="👍" class="emoji">.
   const imgs = toArray(el.querySelectorAll("img[alt]"));
@@ -1091,7 +1119,7 @@ function extractRowBody(row: ElementLike, quotedEl: ElementLike | null): string 
     if (!callParts.includes(chunk)) callParts.push(chunk);
   }
   if (sawCallLabel && callParts.length > 0) {
-    return callParts.join(" · ");
+    return stripLeakedIconTokens(callParts.join(" · "));
   }
   return "";
 }

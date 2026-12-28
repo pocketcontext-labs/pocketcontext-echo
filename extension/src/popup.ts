@@ -1,4 +1,5 @@
 import type { AutopilotConfig, AutopilotState, EnrichmentKind } from "./autopilot";
+import { derivePopupControls, safeRuntimeMessage } from "./kit";
 import type { ExtensionConfig, ExtensionStatus, PassiveDiagnostics } from "./types";
 
 const enabledToggle = document.getElementById("enabledToggle") as HTMLInputElement;
@@ -72,19 +73,7 @@ function setStatus(kind: "ok" | "err" | "info", msg: string) {
 }
 
 function sendRuntime<T>(payload: Record<string, unknown>): Promise<T | null> {
-  return new Promise((resolve) => {
-    try {
-      chrome.runtime.sendMessage(payload, (resp) => {
-        if (chrome.runtime.lastError) {
-          resolve(null);
-          return;
-        }
-        resolve((resp as T) ?? null);
-      });
-    } catch {
-      resolve(null);
-    }
-  });
+  return safeRuntimeMessage<T | null>(chrome.runtime, payload, null);
 }
 
 async function queryActiveWhatsAppDebug(): Promise<{
@@ -192,14 +181,19 @@ function renderAutopilot(cfg?: AutopilotConfig, state?: AutopilotState, configur
 let syncingNow = false;
 
 function updateSyncButton(configured: boolean, queuedItems: number, paused: boolean) {
-  if (syncingNow) {
-    syncBtn.disabled = true;
-    syncBtn.textContent = "Syncing…";
-    return;
-  }
-  const hasQueued = queuedItems > 0;
-  syncBtn.disabled = !configured || paused || !hasQueued;
-  syncBtn.textContent = hasQueued ? `Sync now (${queuedItems})` : "Synced";
+  const controls = derivePopupControls({
+    active: !paused,
+    autopilotRunning: latestApState?.status === "running",
+    skipUnchanged: Boolean(latestApConfig?.skipUnchanged),
+    queuedCount: queuedItems,
+    syncingNow,
+    lastError: latestStatus?.lastError || "",
+  });
+  syncBtn.disabled = !configured || paused || controls.syncButtonDisabled;
+  syncBtn.textContent =
+    controls.syncButtonLabel === "Sync now" && queuedItems > 0
+      ? `Sync now (${queuedItems})`
+      : controls.syncButtonLabel;
 }
 
 function renderState(res: {

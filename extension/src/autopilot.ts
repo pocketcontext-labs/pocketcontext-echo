@@ -2,6 +2,7 @@
 // for the opt-in PocketContext Echo Autopilot (full-speed ON/OFF).
 
 import type { DocumentLike } from "./dom";
+import { shouldSkipUnchangedThread } from "./kit";
 
 export type EnrichmentKind = "chats" | "history" | "contacts" | "groups" | "archived";
 
@@ -132,11 +133,13 @@ export function shouldSkipUnchangedChat(
 ): boolean {
   if (!tracked) return false;
   if (tracked.isArchived !== current.isArchived) return false;
-  if (normalizeTitleForHash(tracked.preview) !== normalizeTitleForHash(current.preview)) {
+  const normPreview = normalizeTitleForHash(current.preview);
+  const trackedPreview = normalizeTitleForHash(tracked.preview);
+  if (trackedPreview !== normPreview) {
     return false;
   }
   // If we have no timestamp signal at all AND no preview, never falsely skip.
-  if (!current.dayKey && !current.clock && !normalizeTitleForHash(current.preview)) {
+  if (!current.dayKey && !current.clock && !normPreview) {
     return false;
   }
   if (tracked.dayKey !== current.dayKey) return false;
@@ -153,7 +156,28 @@ export function shouldSkipUnchangedChat(
         ? opts.wantsContacts
         : opts.wantsContacts || opts.wantsGroups;
   if (wantsInfoForChat && !tracked.hadInfo) return false;
-  return true;
+
+  const liveLabel = current.clock || (current.dayKey ? "Yesterday" : "");
+  const trackedLabel = tracked.clock || (tracked.dayKey ? "Yesterday" : "");
+  const decision = shouldSkipUnchangedThread(
+    {
+      key: current.dayKey,
+      previewHash: normPreview || "__empty__",
+      timeLabel: liveLabel,
+    },
+    {
+      fingerprint: `${tracked.dayKey}|${trackedPreview}`,
+      previewHash: trackedPreview || "__empty__",
+      timeLabel: trackedLabel,
+      messageCount: 1,
+      syncedAtMs: tracked.syncedAt,
+    },
+    {
+      skipUnchanged: true,
+      nowMs: tracked.syncedAt + 3_600_000,
+    },
+  );
+  return decision.skip;
 }
 
 export function selectedKindsList(cfg: AutopilotConfig): EnrichmentKind[] {

@@ -11,6 +11,7 @@ import {
   type TrackedChatEntry,
   type TrackedChatsMap,
 } from "./autopilot";
+import { startDevHotReloadPolling } from "./kit";
 import type {
   AutopilotStepRequest,
   AutopilotStepResult,
@@ -1285,3 +1286,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   return false;
 });
+
+if (process.env.DEV_HOT_RELOAD === "1") {
+  startDevHotReloadPolling(
+    { bridgeUrl: "http://127.0.0.1:18999" },
+    { reloadExtension: () => chrome.runtime.reload() },
+  );
+}

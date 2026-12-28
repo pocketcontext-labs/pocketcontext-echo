@@ -1,15 +1,13 @@
 package echoruntime
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"github.com/pocketcontext-labs/pocketcontext-core/mirror"
 )
 
 const (
@@ -29,8 +27,7 @@ type IngestTokenMeta struct {
 }
 
 func hashIngestToken(raw string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
-	return hex.EncodeToString(sum[:])
+	return mirror.HashIngestToken(raw)
 }
 
 // CreateIngestToken generates a write-only revocable ingest token, persists only
@@ -40,13 +37,10 @@ func CreateIngestToken(app core.App, label string) (IngestTokenMeta, string, err
 	if label == "" {
 		label = "Chrome Extension"
 	}
-	rawBytes := make([]byte, 24)
-	if _, err := rand.Read(rawBytes); err != nil {
+	secret, prefix, hash, err := mirror.GenerateIngestToken(IngestTokenPrefix)
+	if err != nil {
 		return IngestTokenMeta{}, "", fmt.Errorf("generate ingest token: %w", err)
 	}
-	secret := IngestTokenPrefix + hex.EncodeToString(rawBytes)
-	prefix := secret[:len(IngestTokenPrefix)+8]
-	hash := hashIngestToken(secret)
 
 	col, err := app.FindCollectionByNameOrId("ingest_tokens")
 	if err != nil {
@@ -110,9 +104,9 @@ func AuthenticateIngestToken(app core.App, raw string) (*core.Record, error) {
 	if !strings.HasPrefix(raw, IngestTokenPrefix) || len(raw) < len(IngestTokenPrefix)+16 {
 		return nil, errors.New("invalid ingest token")
 	}
-	hash := hashIngestToken(raw)
+	hash := mirror.HashIngestToken(raw)
 	rec, err := app.FindFirstRecordByFilter("ingest_tokens", "token_hash = {:hash}", dbx.Params{"hash": hash})
-	if err != nil || rec == nil {
+	if err != nil || rec == nil || !mirror.VerifyIngestTokenHash(raw, rec.GetString("token_hash")) {
 		return nil, errors.New("invalid ingest token")
 	}
 	if strings.TrimSpace(rec.GetString("revoked_at")) != "" {
