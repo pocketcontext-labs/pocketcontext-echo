@@ -567,12 +567,17 @@ func upsertChat(tx core.App, col *core.Collection, in IngestChat, now string) (*
 	}
 	chatType := NormalizeChatType(in.ChatType, jid, participants)
 
-	existing := findChat(tx, canonical, jid, title)
+	lowerChatKey := strings.ToLower(chatKey)
+	existing := findChat(tx, canonical, lowerChatKey, jid, title)
 	if existing == nil {
+		storedChatKey := canonical
+		if lowerChatKey != "" {
+			storedChatKey = lowerChatKey
+		}
 		rec := core.NewRecord(col)
 		rec.Id = RecordID("chats", canonical)
 		rec.Set("natural_key", canonical)
-		rec.Set("chat_key", canonical)
+		rec.Set("chat_key", storedChatKey)
 		rec.Set("jid", jid)
 		rec.Set("chat_type", chatType)
 		rec.Set("is_archived", in.IsArchived != nil && *in.IsArchived)
@@ -658,11 +663,16 @@ func upsertChat(tx core.App, col *core.Collection, in IngestChat, now string) (*
 	return existing, changed, nil
 }
 
-// findChat resolves an existing chat by canonical key, JID, title slug, or unique title match,
-// ensuring DOM capture (with JID) and .txt export / sidebar capture (title-only) merge seamlessly.
-func findChat(tx core.App, canonical, jid, title string) *core.Record {
+// findChat resolves an existing chat by canonical key, explicit chat_key, JID, title slug, or unique title match,
+// ensuring DOM capture (with JID) and .txt export / sidebar capture (title-only or chat_key-only) merge seamlessly.
+func findChat(tx core.App, canonical, chatKey, jid, title string) *core.Record {
 	if rec, err := tx.FindFirstRecordByFilter("chats", "natural_key = {:k} || chat_key = {:k}", dbx.Params{"k": canonical}); err == nil && rec != nil {
 		return rec
+	}
+	if chatKey != "" && chatKey != canonical {
+		if rec, err := tx.FindFirstRecordByFilter("chats", "natural_key = {:k} || chat_key = {:k}", dbx.Params{"k": chatKey}); err == nil && rec != nil {
+			return rec
+		}
 	}
 	if jid != "" {
 		if rec, err := tx.FindFirstRecordByFilter("chats", "jid = {:j}", dbx.Params{"j": jid}); err == nil && rec != nil {
