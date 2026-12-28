@@ -11,6 +11,41 @@ import (
 	"github.com/pocketcontext-labs/pocketcontext-echo/internal/buildinfo"
 )
 
+// ReadOps returns the authoritative list of read-only operations handled by DispatchRead.
+func ReadOps() []string {
+	return []string{
+		"workspace.info",
+		"stats.overview",
+		"search.global",
+		"chat.list",
+		"chat.get",
+		"chat.members",
+		"contact.list",
+		"contact.get",
+		"message.list",
+		"message.get",
+		"ingest.runs",
+		"enrichment.queue",
+		"refresh.list",
+		"token.list",
+		"settings.get",
+	}
+}
+
+// WriteOps returns the authoritative list of mutating operations handled by DispatchWrite.
+func WriteOps() []string {
+	return []string{
+		"ingest.batch",
+		"import.chat",
+		"chat.note",
+		"contact.note",
+		"refresh.queue",
+		"token.create",
+		"token.revoke",
+		"settings.mcp_redirects.set",
+	}
+}
+
 // DispatchRead executes a read-only Echo operation.
 func DispatchRead(app core.App, op string, input map[string]any) (any, error) {
 	if input == nil {
@@ -136,6 +171,14 @@ func opWorkspaceInfo(app core.App) (any, error) {
 		"version":      buildinfo.Version,
 		"commit":       buildinfo.Commit,
 		"stats":        stats,
+		"read_ops":     ReadOps(),
+		"write_ops":    WriteOps(),
+		"portable_backup": map[string]any{
+			"format":       "drop-backup/v1",
+			"backup_path":  "/api/echo/portable-backup",
+			"restore_path": "/api/echo/portable-restore",
+			"max_bytes":    256 << 20,
+		},
 	}, nil
 }
 
