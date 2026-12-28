@@ -164,6 +164,7 @@ export interface SearchHit {
   id: string;
   score?: number;
   snippet?: string;
+  excerpt?: string;
 }
 
 export interface SearchResponse {
@@ -171,6 +172,60 @@ export interface SearchResponse {
   hits: SearchHit[];
   truncated: boolean;
   generation?: string;
+}
+
+export interface GlobalSearchHit {
+  type: "message" | "chat" | "contact" | string;
+  id: string;
+  title: string;
+  subtitle?: string;
+  snippet: string;
+  timestamp: string;
+  score: number;
+  matched_fields: string[];
+  echo_href: string;
+  refresh_path?: string;
+  avatar_data?: string;
+  chat_id?: string;
+  chat_title?: string;
+  chat_type?: string;
+  sender_name?: string;
+  sender_contact_id?: string;
+  media_type?: string;
+  has_media: boolean;
+  is_from_me: boolean;
+  has_note: boolean;
+  is_archived: boolean;
+  message_count: number;
+}
+
+export interface GlobalSearchFacetBucket {
+  value: string;
+  label: string;
+  count: number;
+}
+
+export interface GlobalSearchAttributeFacets {
+  with_notes: number;
+  with_media: number;
+  from_me: number;
+  archived: number;
+}
+
+export interface GlobalSearchFacets {
+  types: GlobalSearchFacetBucket[];
+  dates: GlobalSearchFacetBucket[];
+  attributes: GlobalSearchAttributeFacets;
+}
+
+export interface GlobalSearchResponse {
+  query: string;
+  took_ms: number;
+  total: number;
+  has_more: boolean;
+  highlight_terms: string[];
+  hits: GlobalSearchHit[];
+  facets: GlobalSearchFacets;
 }
 
 export interface ImportChatResponse {

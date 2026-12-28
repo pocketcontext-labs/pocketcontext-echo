@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
+  ArrowDown,
   ArrowLeft,
   ArrowUpRight,
   BookOpen,
   Check,
+  ChevronUp,
   Chrome,
   Copy,
   Download,
@@ -38,27 +40,30 @@ import {
   type EchoContact,
   type EchoMessage,
   type EchoTokenMeta,
+  type GlobalSearchHit,
+  type GlobalSearchResponse,
   type ImportChatResponse,
-  type SearchHit,
   type StatsOverview,
 } from "./api";
 import Brand from "./Brand";
+import GlobalSearchView, { HighlightedText } from "./GlobalSearchView";
 import Help from "./Help";
 import { helpContent, guideTopicFromHash, type HelpTopic } from "./helpContent";
 import { showAllHelp } from "./helpPrefs";
 import { helpIds, PageExplainer } from "./HideHelp";
-import { dataUriToBlobUrl } from "./kit";
+import { dataUriToBlobUrl, registerGlobalSearchShortcut } from "./kit";
 import SignIn from "./SignIn";
 import { isSigninHash, oauthTargetFromHash } from "./oauthReturn";
 import { useColorScheme } from "./theme";
 
-type TabId = "overview" | "chats" | "contacts" | "messages" | "export" | "connect" | "guide" | "open-wa";
+type TabId = "overview" | "search" | "chats" | "contacts" | "messages" | "export" | "connect" | "guide" | "open-wa";
 type ChatFilterType = "all" | "dm" | "group" | "archived";
 type MemberRoleFilter = "all" | "admin" | "active" | "dm";
-type SearchIndex = "messages" | "chats" | "contacts";
+type QuickSearchType = "" | "message" | "chat" | "contact";
 
 interface AppRoute {
   tab: TabId;
+  rawHash: string;
   chatId: string;
   chatSubView: "thread" | "members";
   chatFilter: ChatFilterType;
@@ -69,7 +74,7 @@ interface AppRoute {
   contactId: string;
   contactQuery: string;
   messageQuery: string;
-  searchIndex: SearchIndex;
+  searchType: QuickSearchType;
   searchQuery: string;
   openWaType: string;
   openWaId: string;
@@ -94,6 +99,7 @@ function parseRouteFromHash(hash: string): AppRoute {
 
   const base: AppRoute = {
     tab: "overview",
+    rawHash: hash || "#/",
     chatId: "",
     chatSubView: "thread",
     chatFilter: "all",
@@ -104,7 +110,7 @@ function parseRouteFromHash(hash: string): AppRoute {
     contactId: "",
     contactQuery: "",
     messageQuery: "",
-    searchIndex: "messages",
+    searchType: "",
     searchQuery: "",
     openWaType: "",
     openWaId: "",
@@ -115,6 +121,10 @@ function parseRouteFromHash(hash: string): AppRoute {
     base.tab = "open-wa";
     base.openWaType = safeDecode(segments[1]).toLowerCase();
     base.openWaId = safeDecode(segments[2]);
+    return base;
+  }
+  if (head === "search") {
+    base.tab = "search";
     return base;
   }
   if (head === "guide") {
@@ -159,23 +169,34 @@ function parseRouteFromHash(hash: string): AppRoute {
     base.tab = "connect";
     return base;
   }
-  const idx = (params.get("index") || "").toLowerCase();
+  const rawType = (params.get("type") || params.get("index") || "").toLowerCase();
   base.tab = "overview";
-  base.searchIndex = idx === "chats" || idx === "contacts" ? idx : "messages";
+  if (rawType === "message" || rawType === "messages") base.searchType = "message";
+  else if (rawType === "chat" || rawType === "chats") base.searchType = "chat";
+  else if (rawType === "contact" || rawType === "contacts") base.searchType = "contact";
+  else base.searchType = "";
   base.searchQuery = params.get("q") || "";
   return base;
 }
 
-function buildOverviewHref(searchIndex: SearchIndex = "messages", searchQuery = ""): string {
+function buildOverviewHref(searchType: QuickSearchType = "", searchQuery = ""): string {
   const params = new URLSearchParams();
   if (searchQuery.trim()) {
-    params.set("index", searchIndex);
     params.set("q", searchQuery.trim());
-  } else if (searchIndex !== "messages") {
-    params.set("index", searchIndex);
+  }
+  if (searchType) {
+    params.set("type", searchType);
   }
   const qs = params.toString();
   return qs ? `#/?${qs}` : "#/";
+}
+
+function buildSearchHref(query = "", type: QuickSearchType = ""): string {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  if (type) params.set("type", type);
+  const qs = params.toString();
+  return qs ? `#/search?${qs}` : "#/search";
 }
 
 function buildChatHref(
@@ -361,10 +382,12 @@ function MessageMediaThumb({
   src,
   alt,
   onLoaded,
+  onZoom,
 }: {
   src?: string;
   alt?: string;
   onLoaded?: () => void;
+  onZoom?: (blobUrl: string) => void;
 }) {
   const [failed, setFailed] = useState(false);
   const blobUrl = useMemo(() => dataUriToBlobUrl(src), [src]);
@@ -372,7 +395,7 @@ function MessageMediaThumb({
     setFailed(false);
   }, [blobUrl]);
   if (!blobUrl || failed) return null;
-  return (
+  const imgEl = (
     <img
       src={blobUrl}
       alt={alt || "Photo"}
@@ -381,6 +404,18 @@ function MessageMediaThumb({
       onError={() => setFailed(true)}
       className="rounded-lg max-w-[260px] max-h-[300px] w-auto h-auto object-cover border border-[var(--pc-border)] block"
     />
+  );
+  if (!onZoom) return imgEl;
+  return (
+    <button
+      type="button"
+      onClick={() => onZoom(blobUrl)}
+      title="Click to enlarge"
+      aria-label={`Enlarge ${alt || "photo"}`}
+      className="block p-0 m-0 border-0 bg-transparent cursor-zoom-in rounded-lg focus:outline-none focus:ring-2 focus:ring-[var(--pc-accent)]"
+    >
+      {imgEl}
+    </button>
   );
 }
 
@@ -504,12 +539,13 @@ export default function App() {
   const [mobileMenu, setMobileMenu] = useState(false);
   const [bannerError, setBannerError] = useState("");
 
-  // Overview state
+  // Overview state (Quick Global Search)
   const [stats, setStats] = useState<StatsOverview | null>(null);
-  const [searchIndex, setSearchIndex] = useState<SearchIndex>(() => route.searchIndex);
+  const [searchType, setSearchType] = useState<QuickSearchType>(() => route.searchType);
   const [searchQuery, setSearchQuery] = useState(() => route.searchQuery);
-  const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
+  const [quickSearchRes, setQuickSearchRes] = useState<GlobalSearchResponse | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searchFocusSeq, setSearchFocusSeq] = useState(0);
 
   // Chats state
   const [chats, setChats] = useState<EchoChat[]>([]);
@@ -518,7 +554,13 @@ export default function App() {
   const [selectedChatContactId, setSelectedChatContactId] = useState<string>("");
   const [selectedChatMemberCount, setSelectedChatMemberCount] = useState<number>(0);
   const [chatMessages, setChatMessages] = useState<EchoMessage[]>([]);
+  const [chatHasMore, setChatHasMore] = useState(false);
+  const [chatNextOffset, setChatNextOffset] = useState(0);
   const [loadingChat, setLoadingChat] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [chatScrolledUp, setChatScrolledUp] = useState(false);
+  const [chatScrollGen, setChatScrollGen] = useState(0);
+  const [lightboxUrl, setLightboxUrl] = useState("");
   const [chatMembersData, setChatMembersData] = useState<ChatMembersResponse | null>(null);
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [memberQuery, setMemberQuery] = useState(() => route.memberQuery);
@@ -533,6 +575,7 @@ export default function App() {
   const chatListRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledChatIdRef = useRef<string>("");
   const chatDetailSeqRef = useRef<number>(0);
+  const lastAutoRefreshRef = useRef<number>(0);
 
   // Contacts state
   const [contacts, setContacts] = useState<EchoContact[]>([]);
@@ -632,10 +675,31 @@ export default function App() {
     };
   }, []);
 
+  // Global Cmd+K / Ctrl+K shortcut to jump to Global Search.
+  useEffect(() => {
+    if (!signedIn) return;
+    return registerGlobalSearchShortcut(() => {
+      if (tab !== "search") {
+        navigateHash("#/search");
+      }
+      setSearchFocusSeq((n) => n + 1);
+    });
+  }, [signedIn, tab, navigateHash]);
+
+  // Close image lightbox on Escape.
+  useEffect(() => {
+    if (!lightboxUrl) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxUrl("");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxUrl]);
+
   // Keep input boxes synced when navigating via Back/Forward.
   useEffect(() => {
     if (route.tab === "overview") {
-      setSearchIndex(route.searchIndex);
+      setSearchType(route.searchType);
       setSearchQuery(route.searchQuery);
     } else if (route.tab === "chats") {
       if (route.chatSubView === "members") {
@@ -674,25 +738,70 @@ export default function App() {
         setSelectedChatContactId("");
         setSelectedChatMemberCount(0);
         setChatMessages([]);
+        setChatHasMore(false);
+        setChatNextOffset(0);
+        setChatScrolledUp(false);
         return;
       }
       setLoadingChat(true);
       try {
+        const pageSize = 120;
         const data = await api.read<{
           chat: EchoChat;
           messages: EchoMessage[];
+          total_messages?: number;
+          has_more?: boolean;
+          next_offset?: number;
           contact_id?: string;
           member_count?: number;
         }>("chat.get", {
           id,
-          limit: 400,
+          limit: pageSize,
+          offset: 0,
         });
         if (chatDetailSeqRef.current !== seq) return;
+        let combinedMsgs = data.messages || [];
+        let hasMore = Boolean(
+          data.has_more ?? (typeof data.total_messages === "number" && combinedMsgs.length < data.total_messages),
+        );
+        let nextOffset = data.next_offset ?? combinedMsgs.length;
+
+        // If deep-linked to an older message (?msg=<id>), page back automatically up to 5 pages
+        // so the target message is loaded and highlighted immediately.
+        if (msgId && !combinedMsgs.some((m) => m.id === msgId) && hasMore) {
+          for (let page = 0; page < 5 && hasMore; page++) {
+            const olderRes = await api.read<{
+              messages: EchoMessage[];
+              has_more?: boolean;
+              next_offset?: number;
+            }>("chat.get", {
+              id,
+              limit: pageSize,
+              offset: nextOffset,
+            });
+            if (chatDetailSeqRef.current !== seq) return;
+            const older = olderRes.messages || [];
+            if (older.length === 0) {
+              hasMore = false;
+              break;
+            }
+            const existingIds = new Set(combinedMsgs.map((m) => m.id));
+            combinedMsgs = [...older.filter((m) => !existingIds.has(m.id)), ...combinedMsgs];
+            hasMore = Boolean(olderRes.has_more);
+            nextOffset = olderRes.next_offset ?? nextOffset + older.length;
+            if (combinedMsgs.some((m) => m.id === msgId)) break;
+          }
+        }
+
         setBannerError("");
         setSelectedChat(data.chat);
         setSelectedChatContactId(data.contact_id || "");
         setSelectedChatMemberCount(Number(data.member_count || 0));
-        setChatMessages(data.messages || []);
+        setChatMessages(combinedMsgs);
+        setChatHasMore(hasMore);
+        setChatNextOffset(nextOffset);
+        setChatScrolledUp(false);
+        setChatScrollGen((g) => g + 1);
         setChatNoteDraft(data.chat.notes || "");
 
         // When navigated to a specific chat URL (#/chats/<id>), ensure the left sidebar filter
@@ -725,6 +834,49 @@ export default function App() {
     },
     [replaceHash],
   );
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!selectedChat || !chatHasMore || loadingOlder) return;
+    const chatId = selectedChat.id;
+    const offset = chatNextOffset;
+    const el = threadScrollRef.current;
+    const prevScrollHeight = el ? el.scrollHeight : 0;
+    const prevScrollTop = el ? el.scrollTop : 0;
+    stickToBottomRef.current = false;
+    setLoadingOlder(true);
+    try {
+      const data = await api.read<{
+        messages: EchoMessage[];
+        total_messages?: number;
+        has_more?: boolean;
+        next_offset?: number;
+      }>("chat.get", {
+        id: chatId,
+        limit: 120,
+        offset,
+      });
+      const older = data.messages || [];
+      setChatMessages((cur) => {
+        const existingIds = new Set(cur.map((m) => m.id));
+        const uniqueOlder = older.filter((m) => !existingIds.has(m.id));
+        return [...uniqueOlder, ...cur];
+      });
+      setChatHasMore(Boolean(data.has_more));
+      setChatNextOffset(data.next_offset ?? offset + older.length);
+      window.requestAnimationFrame(() => {
+        const node = threadScrollRef.current;
+        if (node) {
+          const nextTop = node.scrollHeight - prevScrollHeight + prevScrollTop;
+          node.scrollTop = nextTop;
+          lastThreadScrollTopRef.current = nextTop;
+        }
+      });
+    } catch (err) {
+      setBannerError(errorMessage(err));
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [selectedChat, chatHasMore, loadingOlder, chatNextOffset]);
 
   const loadContacts = useCallback(async () => {
     const data = await api.read<{ contacts: EchoContact[] }>("contact.list", {
@@ -770,21 +922,25 @@ export default function App() {
     void loadActiveTab();
   }, [signedIn, tab, loadActiveTab]);
 
-  // Execute Overview search whenever URL search params change (also restores search on Back/Forward!).
+  // Execute Overview Quick Global Search whenever URL search params change (also restores on Back/Forward).
   useEffect(() => {
     if (!signedIn || route.tab !== "overview") return;
     const q = route.searchQuery.trim();
-    if (!q) {
-      setSearchHits(null);
+    if (!q && !route.searchType) {
+      setQuickSearchRes(null);
       return;
     }
     let cancelled = false;
     setSearching(true);
     setBannerError("");
     void api
-      .search(route.searchIndex, q, 25)
+      .read<GlobalSearchResponse>("search.global", {
+        query: q,
+        types: route.searchType ? [route.searchType] : [],
+        limit: 8,
+      })
       .then((res) => {
-        if (!cancelled) setSearchHits(res.hits || []);
+        if (!cancelled) setQuickSearchRes(res);
       })
       .catch((err) => {
         if (!cancelled) setBannerError(errorMessage(err));
@@ -795,7 +951,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [signedIn, route.tab, route.searchIndex, route.searchQuery]);
+  }, [signedIn, route.tab, route.searchType, route.searchQuery]);
 
   // Resolve deep links to #/messages/<id> straight into #/chats/<chatId>?msg=<id> via replaceState.
   useEffect(() => {
@@ -963,6 +1119,19 @@ export default function App() {
     lastThreadScrollTopRef.current = el.scrollTop;
   }, []);
 
+  const scrollChatToBottom = useCallback((smooth = true) => {
+    const el = threadScrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = true;
+    setChatScrolledUp(false);
+    if (smooth && typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    lastThreadScrollTopRef.current = el.scrollTop;
+  }, []);
+
   const scrollToHighlightedMessage = useCallback(() => {
     if (!highlightedMessageId || !threadScrollRef.current) return false;
     const targetEl = threadScrollRef.current.querySelector<HTMLElement>(
@@ -975,6 +1144,7 @@ export default function App() {
 
   // Scroll message thread either to a deep-linked ?msg=<id> (centered + animated highlight)
   // or strictly to the newest (bottom) message, staying pinned while photo thumbnails decode.
+  // Depends on chatScrollGen (not chatMessages) so prepending older pages preserves scroll position.
   useLayoutEffect(() => {
     stickToBottomRef.current = !highlightedMessageId;
     if (loadingChat || !threadScrollRef.current || chatMessages.length === 0) return;
@@ -990,7 +1160,7 @@ export default function App() {
     pinThreadToBottom();
     const raf = window.requestAnimationFrame(() => pinThreadToBottom());
     return () => window.cancelAnimationFrame(raf);
-  }, [selectedChatId, highlightedMessageId, loadingChat, chatMessages, pinThreadToBottom, scrollToHighlightedMessage]);
+  }, [selectedChatId, highlightedMessageId, loadingChat, chatScrollGen, pinThreadToBottom, scrollToHighlightedMessage]);
 
   // Keep pinned to the newest message (or centered on ?msg=<id>) if media thumbnails grow height after opening.
   useEffect(() => {
@@ -1006,6 +1176,56 @@ export default function App() {
     ro.observe(contentEl);
     return () => ro.disconnect();
   }, [selectedChatId, highlightedMessageId, loadingChat, pinThreadToBottom, scrollToHighlightedMessage]);
+
+  // Lightweight background auto-refresh when returning to the Echo browser tab (throttled 5s).
+  useEffect(() => {
+    if (!signedIn) return;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastAutoRefreshRef.current < 5000) return;
+      if (tab === "export" || tab === "guide" || tab === "open-wa" || tab === "search") return;
+      lastAutoRefreshRef.current = Date.now();
+      if (tab === "overview") {
+        void loadOverview().catch(() => {});
+      } else if (tab === "chats") {
+        void loadChats().catch(() => {});
+        if (
+          route.chatSubView === "thread" &&
+          selectedChatId &&
+          !highlightedMessageId &&
+          !chatScrolledUp &&
+          !loadingOlder
+        ) {
+          void loadChatDetail(selectedChatId, route.chatId, route.chatFilter, "");
+        }
+      } else if (tab === "contacts") {
+        void loadContacts().catch(() => {});
+      } else if (tab === "messages" && !route.messageId) {
+        void loadMessages().catch(() => {});
+      } else if (tab === "connect") {
+        void loadConnect().catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [
+    signedIn,
+    tab,
+    route.chatSubView,
+    route.chatId,
+    route.chatFilter,
+    route.messageId,
+    selectedChatId,
+    highlightedMessageId,
+    chatScrolledUp,
+    loadingOlder,
+    loadOverview,
+    loadChats,
+    loadChatDetail,
+    loadContacts,
+    loadMessages,
+    loadConnect,
+  ]);
 
   useEffect(() => {
     if (!signedIn || tab !== "contacts") return;
@@ -1037,7 +1257,7 @@ export default function App() {
   const onSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
     const q = searchQuery.trim();
-    navigateHash(buildOverviewHref(searchIndex, q));
+    navigateHash(buildOverviewHref(searchType, q));
   };
 
   const saveChatNote = async (e: FormEvent) => {
@@ -1161,6 +1381,7 @@ export default function App() {
 
   const navItems: { id: TabId; label: string; icon: typeof Activity }[] = [
     { id: "overview", label: "Overview", icon: Activity },
+    { id: "search", label: "Search", icon: Search },
     { id: "chats", label: "Chats", icon: MessagesSquare },
     { id: "contacts", label: "Contacts", icon: Users },
     { id: "messages", label: "Messages", icon: MessageSquare },
@@ -1174,10 +1395,42 @@ export default function App() {
       ? "Open in WhatsApp"
       : navItems.find((n) => n.id === tab)?.label || "Overview";
 
+  const topbarWaTarget = (() => {
+    if (tab === "chats" && selectedChat) {
+      if (route.chatSubView === "members") {
+        return {
+          href: buildOpenWaHref("members", selectedChat.id),
+          title: `Open "${selectedChat.title}" group in WhatsApp Web and queue an automatic members refresh`,
+        };
+      }
+      return {
+        href: selectedChat.refresh_path || buildOpenWaHref("chat", selectedChat.id),
+        title: `Open "${selectedChat.title}" in WhatsApp Web and queue an automatic mirror refresh`,
+      };
+    }
+    if (tab === "contacts" && contactDetail) {
+      const name =
+        contactDetail.contact.full_name ||
+        contactDetail.contact.push_name ||
+        contactDetail.contact.phone ||
+        "contact";
+      return {
+        href: contactDetail.contact.refresh_path || buildOpenWaHref("contact", contactDetail.contact.id),
+        title: `Open ${name} in WhatsApp Web and queue an automatic mirror refresh`,
+      };
+    }
+    return {
+      href: "https://web.whatsapp.com/",
+      title: "Open WhatsApp Web in a new tab",
+    };
+  })();
+
   const currentHelpTopic: HelpTopic | null = (() => {
     switch (tab) {
       case "overview":
         return "overview";
+      case "search":
+        return "search";
       case "chats":
         if (route.chatSubView === "members") return "group_members";
         if (chatFilterType === "archived") return "archived_chats";
@@ -1372,6 +1625,34 @@ export default function App() {
               {currentHelpTopic && <Help topic={currentHelpTopic} />}
             </nav>
           </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {tab !== "search" && (
+              <button
+                type="button"
+                onClick={() => navigateHash("#/search")}
+                title="Global Search (⌘K)"
+                aria-label="Global Search"
+                className="pc-btn pc-btn--secondary pc-btn--sm shrink-0"
+              >
+                <Search size={14} />
+                <span className="hidden sm:inline">Search</span>
+                <kbd className="hidden md:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--pc-surface-subtle)] border border-[var(--pc-border)] text-[var(--pc-text-muted)] leading-none">
+                  ⌘K
+                </kbd>
+              </button>
+            )}
+            <a
+              href={topbarWaTarget.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={topbarWaTarget.title}
+              className="pc-btn pc-btn--secondary pc-btn--sm no-underline shrink-0"
+            >
+              <ExternalLink size={14} />
+              <span className="hidden sm:inline">Open in WhatsApp</span>
+            </a>
+          </div>
         </header>
 
         <main
@@ -1451,6 +1732,15 @@ export default function App() {
           </div>
         )}
 
+        {/* GLOBAL SEARCH TAB (#/search) */}
+        {tab === "search" && (
+          <GlobalSearchView
+            hash={route.rawHash}
+            focusSeq={searchFocusSeq}
+            onNavigateHash={navigateHash}
+          />
+        )}
+
         {/* OVERVIEW TAB */}
         {tab === "overview" && (
           <div className="space-y-6">
@@ -1506,31 +1796,24 @@ export default function App() {
               </a>
             </section>
 
-            {/* FTS5 Full-Text Search */}
+            {/* Quick Global Search */}
             <section className="pc-card p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold m-0 inline-flex items-center">
-                    Full-Text Search (FTS5)
+                    Quick Global Search
                     <Help topic="search" />
                   </h2>
                   <p className="text-xs text-[var(--pc-text-muted)] m-0 mt-0.5">
-                    Instant local search across captured messages, chats, and contacts.
+                    Search across messages, chats, contacts, and private notes with live facets.
                   </p>
                 </div>
-                <div className="pc-seg" role="tablist" aria-label="Search index">
-                  {(["messages", "chats", "contacts"] as const).map((idx) => (
-                    <a
-                      key={idx}
-                      href={buildOverviewHref(idx, searchQuery.trim())}
-                      role="tab"
-                      aria-selected={searchIndex === idx}
-                      className="pc-seg-item capitalize no-underline"
-                    >
-                      {idx}
-                    </a>
-                  ))}
-                </div>
+                <a
+                  href={buildSearchHref(searchQuery, searchType)}
+                  className="text-xs font-medium text-[var(--pc-accent)] hover:underline no-underline inline-flex items-center gap-1 shrink-0"
+                >
+                  Open faceted search (⌘K) →
+                </a>
               </div>
 
               <form onSubmit={onSearchSubmit} className="flex gap-2">
@@ -1543,7 +1826,7 @@ export default function App() {
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={`Search ${searchIndex}…`}
+                    placeholder='Search messages, chats, contacts… e.g. from:Ada has:media'
                     className="pc-input !pl-9"
                   />
                 </div>
@@ -1552,76 +1835,142 @@ export default function App() {
                 </button>
               </form>
 
-              {searchHits !== null && (
-                <div className="space-y-2 pt-1">
-                  <p className="text-xs text-[var(--pc-text-muted)] m-0">
-                    {searchHits.length} result{searchHits.length === 1 ? "" : "s"} in{" "}
-                    <span className="font-mono">{searchIndex}</span>
-                  </p>
-                  {searchHits.length === 0 ? (
-                    <p className="text-sm text-[var(--pc-text-muted)] py-3 m-0">No matches found.</p>
-                  ) : (
-                    <div className="divide-y divide-[var(--pc-border)] border border-[var(--pc-border)] rounded-lg overflow-hidden">
-                      {searchHits.map((hit) => (
-                        <div
-                          key={hit.id}
-                          className="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-[var(--pc-surface)] hover:bg-[var(--pc-surface-subtle)]"
+              {/* Clickable type-facet pills */}
+              <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Quick search type">
+                {(
+                  [
+                    { value: "" as QuickSearchType, label: "All" },
+                    { value: "message" as QuickSearchType, label: "Messages" },
+                    { value: "chat" as QuickSearchType, label: "Chats" },
+                    { value: "contact" as QuickSearchType, label: "Contacts" },
+                  ] as const
+                ).map((opt) => {
+                  const active = searchType === opt.value;
+                  const bucketCount = quickSearchRes
+                    ? opt.value === ""
+                      ? (quickSearchRes.facets?.types || []).reduce((acc, b) => acc + b.count, 0)
+                      : quickSearchRes.facets?.types?.find((b) => b.value === opt.value)?.count
+                    : undefined;
+                  return (
+                    <a
+                      key={opt.value || "all"}
+                      href={buildOverviewHref(opt.value, searchQuery.trim())}
+                      role="tab"
+                      aria-selected={active}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold border transition-colors no-underline ${
+                        active
+                          ? "bg-[var(--pc-accent)] text-[var(--pc-accent-text)] border-[var(--pc-accent)]"
+                          : "bg-[var(--pc-surface)] text-[var(--pc-text)] border-[var(--pc-border-strong)] hover:bg-[var(--pc-surface-subtle)]"
+                      }`}
+                    >
+                      {opt.label}
+                      {typeof bucketCount === "number" ? ` (${bucketCount.toLocaleString()})` : ""}
+                    </a>
+                  );
+                })}
+              </div>
+
+              {quickSearchRes !== null && (() => {
+                const quickHits: GlobalSearchHit[] = quickSearchRes.hits || [];
+                const hlTerms = quickSearchRes.highlight_terms || [];
+                const jumpHref = (hit: GlobalSearchHit) => {
+                  if (hit.type === "message" && hit.chat_id) {
+                    return buildChatHref(hit.chat_id, "all", "", hit.id);
+                  }
+                  if (hit.type === "chat") return buildChatHref(hit.id);
+                  if (hit.type === "contact") return buildContactsHref(hit.id);
+                  return hit.echo_href || "#/search";
+                };
+                return (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center justify-between gap-2 text-xs text-[var(--pc-text-muted)]">
+                      <span>
+                        Found <strong className="text-[var(--pc-text)]">{quickSearchRes.total.toLocaleString()}</strong>{" "}
+                        result{quickSearchRes.total === 1 ? "" : "s"} in {quickSearchRes.took_ms} ms
+                      </span>
+                      {quickSearchRes.total > quickHits.length && (
+                        <a
+                          href={buildSearchHref(searchQuery, searchType)}
+                          className="text-[var(--pc-accent)] font-medium hover:underline no-underline"
                         >
-                          <div className="min-w-0">
-                            <p className="text-sm m-0 truncate">{hit.snippet || hit.id}</p>
-                            <p className="text-[11px] font-mono text-[var(--pc-text-muted)] m-0 mt-0.5">
-                              id: {hit.id}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {searchIndex === "chats" && (
-                              <a
-                                href={buildChatHref(hit.id)}
-                                className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
-                              >
-                                Open chat
-                              </a>
-                            )}
-                            {searchIndex === "contacts" && (
-                              <a
-                                href={buildContactsHref(hit.id)}
-                                className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
-                              >
-                                View contact
-                              </a>
-                            )}
-                            {searchIndex === "messages" && (
-                              <a
-                                href={buildMessagesHref(hit.id)}
-                                className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
-                              >
-                                Open message
-                              </a>
-                            )}
-                            <a
-                              href={buildOpenWaHref(
-                                searchIndex === "chats"
-                                  ? "chat"
-                                  : searchIndex === "contacts"
-                                    ? "contact"
-                                    : "message",
-                                hit.id,
-                              )}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="pc-btn pc-btn--ghost pc-btn--sm no-underline"
-                              title="Open in WhatsApp Web and queue an automatic mirror refresh"
-                            >
-                              <ExternalLink size={13} />
-                              <span className="hidden sm:inline">WhatsApp</span>
-                            </a>
-                          </div>
-                        </div>
-                      ))}
+                          View all {quickSearchRes.total.toLocaleString()} results →
+                        </a>
+                      )}
                     </div>
-                  )}
-                </div>
-              )}
+                    {quickHits.length === 0 ? (
+                      <p className="text-sm text-[var(--pc-text-muted)] py-3 m-0">No matches found.</p>
+                    ) : (
+                      <div className="divide-y divide-[var(--pc-border)] border border-[var(--pc-border)] rounded-lg overflow-hidden">
+                        {quickHits.map((hit) => {
+                          const href = jumpHref(hit);
+                          return (
+                            <div
+                              key={`${hit.type}:${hit.id}`}
+                              className="px-3.5 py-2.5 flex items-center justify-between gap-3 bg-[var(--pc-surface)] hover:bg-[var(--pc-surface-subtle)]"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="pc-chip pc-chip--neutral !text-[10px] uppercase tracking-wider shrink-0">
+                                    {hit.type}
+                                  </span>
+                                  <a
+                                    href={href}
+                                    className="text-sm font-semibold text-[var(--pc-text)] hover:text-[var(--pc-accent)] no-underline hover:underline truncate"
+                                  >
+                                    <HighlightedText text={hit.title} terms={hlTerms} />
+                                  </a>
+                                  {hit.subtitle && (
+                                    <span className="text-xs text-[var(--pc-text-muted)] truncate hidden sm:inline">
+                                      · <HighlightedText text={hit.subtitle} terms={hlTerms} />
+                                    </span>
+                                  )}
+                                </div>
+                                {hit.snippet && (
+                                  <p className="text-xs text-[var(--pc-text-muted)] m-0 truncate">
+                                    <HighlightedText text={hit.snippet} terms={hlTerms} />
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <a
+                                  href={href}
+                                  className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                                >
+                                  {hit.type === "message"
+                                    ? "Jump"
+                                    : hit.type === "chat"
+                                      ? "Open chat"
+                                      : "View contact"}
+                                </a>
+                                <a
+                                  href={
+                                    hit.refresh_path ||
+                                    buildOpenWaHref(
+                                      hit.type === "chat"
+                                        ? "chat"
+                                        : hit.type === "contact"
+                                          ? "contact"
+                                          : "message",
+                                      hit.id,
+                                    )
+                                  }
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="pc-btn pc-btn--ghost pc-btn--sm no-underline"
+                                  title="Open in WhatsApp Web and queue an automatic mirror refresh"
+                                >
+                                  <ExternalLink size={13} />
+                                  <span className="hidden sm:inline">WhatsApp</span>
+                                </a>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </section>
 
             {/* Recent Capture Batches */}
@@ -2274,25 +2623,43 @@ export default function App() {
                     )}
 
                     {/* Message Thread Canvas */}
-                    <div
-                      ref={threadScrollRef}
-                      onWheel={(e) => {
-                        if (e.deltaY < 0) stickToBottomRef.current = false;
-                      }}
-                      onScroll={(e) => {
-                        const el = e.currentTarget;
-                        const distFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
-                        if (el.scrollTop < lastThreadScrollTopRef.current - 4 && distFromBottom > 40) {
-                          stickToBottomRef.current = false;
-                        } else if (distFromBottom <= 8) {
-                          stickToBottomRef.current = true;
-                        }
-                        lastThreadScrollTopRef.current = el.scrollTop;
-                      }}
-                      className="flex-1 overflow-y-auto px-4 md:px-6 py-4 bg-[var(--pc-surface-subtle)]/55"
-                    >
-                      <div ref={threadContentRef} className="space-y-2">
-                      {loadingChat ? (
+                    <div className="relative flex-1 min-h-0 flex flex-col">
+                      <div
+                        ref={threadScrollRef}
+                        onWheel={(e) => {
+                          if (e.deltaY < 0) stickToBottomRef.current = false;
+                        }}
+                        onScroll={(e) => {
+                          const el = e.currentTarget;
+                          const distFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+                          setChatScrolledUp(distFromBottom > 140);
+                          if (el.scrollTop < lastThreadScrollTopRef.current - 4 && distFromBottom > 40) {
+                            stickToBottomRef.current = false;
+                          } else if (distFromBottom <= 8) {
+                            stickToBottomRef.current = true;
+                          }
+                          lastThreadScrollTopRef.current = el.scrollTop;
+                          if (el.scrollTop < 48 && chatHasMore && !loadingOlder && !loadingChat) {
+                            void loadOlderMessages();
+                          }
+                        }}
+                        className="flex-1 overflow-y-auto px-4 md:px-6 py-4 bg-[var(--pc-surface-subtle)]/55"
+                      >
+                        <div ref={threadContentRef} className="space-y-2">
+                        {!loadingChat && chatHasMore && (
+                          <div className="flex justify-center pb-2">
+                            <button
+                              type="button"
+                              disabled={loadingOlder}
+                              onClick={() => void loadOlderMessages()}
+                              className="pc-btn pc-btn--secondary pc-btn--sm text-xs"
+                            >
+                              <ChevronUp size={14} />
+                              {loadingOlder ? "Loading older…" : "Load older messages"}
+                            </button>
+                          </div>
+                        )}
+                        {loadingChat ? (
                         <p className="text-sm text-[var(--pc-text-muted)] text-center py-8 m-0">
                           Loading messages…
                         </p>
@@ -2361,6 +2728,7 @@ export default function App() {
                                       src={m.media_thumb_data}
                                       alt={m.body || "Photo"}
                                       onLoaded={pinThreadToBottom}
+                                      onZoom={setLightboxUrl}
                                     />
                                   )}
                                   {m.media_type === "document" ? (
@@ -2447,7 +2815,19 @@ export default function App() {
                           );
                         })
                       )}
+                        </div>
                       </div>
+                      {chatScrolledUp && chatMessages.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => scrollChatToBottom(true)}
+                          aria-label="Jump to latest message"
+                          className="absolute bottom-3 right-4 pc-btn pc-btn--primary pc-btn--sm shadow-md rounded-full"
+                        >
+                          <ArrowDown size={14} />
+                          Latest
+                        </button>
+                      )}
                     </div>
                   </>
                 );
@@ -3143,6 +3523,33 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      {/* Image Lightbox (CSP-safe blob: ObjectURL) */}
+      {lightboxUrl && (
+        <div
+          className="pc-dialog-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
+          onClick={() => setLightboxUrl("")}
+        >
+          <div className="relative max-w-[92vw] max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setLightboxUrl("")}
+              aria-label="Close preview"
+              className="absolute -top-3 -right-3 pc-btn pc-btn--secondary pc-btn--icon rounded-full shadow-md"
+            >
+              <X size={16} />
+            </button>
+            <img
+              src={lightboxUrl}
+              alt="Captured WhatsApp media"
+              className="block max-w-[92vw] max-h-[88vh] rounded-xl shadow-2xl object-contain bg-[var(--pc-surface)]"
+            />
+          </div>
+        </div>
+      )}
 
       {/* Edit Chat Note Dialog */}
       {editingChatNote && selectedChat && (

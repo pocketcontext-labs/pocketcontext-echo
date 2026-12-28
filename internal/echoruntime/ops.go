@@ -21,6 +21,8 @@ func DispatchRead(app core.App, op string, input map[string]any) (any, error) {
 		return opWorkspaceInfo(app)
 	case "stats.overview":
 		return opStatsOverview(app)
+	case "search.global":
+		return opSearchGlobal(app, input)
 	case "chat.list":
 		return opChatList(app, input)
 	case "chat.get":
@@ -267,6 +269,8 @@ func opChatGet(app core.App, input map[string]any) (any, error) {
 		"chat":           serializeChat(rec),
 		"messages":       serialized,
 		"total_messages": total,
+		"has_more":       offset+len(msgs) < total,
+		"next_offset":    offset + len(msgs),
 		"contact_id":     contactID,
 		"member_count":   countChatMembers(app, rec),
 	}, nil

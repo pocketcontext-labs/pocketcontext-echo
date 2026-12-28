@@ -222,8 +222,8 @@ func addMCPTool[I any](server *mcp.Server, api http.Handler, cfg *appconfig.Publ
 }
 
 type mcpEchoReadInput struct {
-	Op    string         `json:"op" jsonschema:"workspace.info, stats.overview, chat.list, chat.get, chat.members, contact.list, contact.get, message.list, message.get, ingest.runs, enrichment.queue, refresh.list, token.list, or settings.get"`
-	Input map[string]any `json:"input,omitempty" jsonschema:"operation parameters (e.g. id, query, role [all|admin|active|dm], chat_type [all|dm|group|archived], archived [all|active|only], chat_id, kinds, limit, offset)"`
+	Op    string         `json:"op" jsonschema:"workspace.info, stats.overview, search.global, chat.list, chat.get, chat.members, contact.list, contact.get, message.list, message.get, ingest.runs, enrichment.queue, refresh.list, token.list, or settings.get"`
+	Input map[string]any `json:"input,omitempty" jsonschema:"operation parameters (e.g. id, query, types, date, with_notes, with_media, from_me, archived, sort, role [all|admin|active|dm], chat_type [all|dm|group|archived], archived [all|active|only], chat_id, kinds, limit, offset)"`
 }
 
 type mcpEchoWriteInput struct {
