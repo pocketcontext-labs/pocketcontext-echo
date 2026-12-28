@@ -9,10 +9,19 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
+	"github.com/pocketcontext-labs/pocketcontext-core/mirror"
 	"github.com/pocketcontext-labs/pocketcontext-core/portablebackup"
 	"github.com/pocketcontext-labs/pocketcontext-core/sqliteuri"
 	"github.com/pocketcontext-labs/pocketcontext-echo/internal/buildinfo"
 )
+
+// BackupScrubTables lists tables cleared from portable backup snapshots so
+// write-only credentials and transient sync queues never leak into archives.
+var BackupScrubTables = []string{"ingest_tokens", "refresh_requests", "sync_requests"}
+
+// InPlaceRestorePreserveTables lists tables kept untouched during live HTTP
+// portable restore so active owner sessions, ingest tokens, and app settings survive.
+var InPlaceRestorePreserveTables = []string{"ingest_tokens", "refresh_requests", "sync_requests", "echo_settings"}
 
 // CreatePortableBackup writes a sanitized drop-backup/v1 ZIP archive to dstPath.
 // Live ingest tokens and PocketBase auth secrets are scrubbed from the snapshot DB.
@@ -48,54 +57,32 @@ func sanitizeEchoBackupDB(ctx context.Context, dbPath string) error {
 	if err := portablebackup.ScrubPocketBaseAuthSnapshot(ctx, dbPath); err != nil {
 		return err
 	}
-	u := sqliteuri.File(dbPath)
-	u.RawQuery = "_busy_timeout=5000"
-	db, err := sql.Open("sqlite3", u.String())
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
-	// Never leak write-only ingest tokens in portable backups.
-	var hasTokens int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ingest_tokens'").Scan(&hasTokens); err != nil {
-		return err
-	}
-	if hasTokens > 0 {
-		if _, err := db.ExecContext(ctx, "DELETE FROM ingest_tokens"); err != nil {
-			return fmt.Errorf("scrub ingest_tokens: %w", err)
-		}
-	}
-	return nil
+	return mirror.ScrubTables(ctx, dbPath, BackupScrubTables...)
 }
 
 // ReconcileRestoredOwner aligns the restored users account with the target owner email
-// and clears any stale ingest tokens.
+// and clears any stale ingest tokens and transient sync rows.
 func ReconcileRestoredOwner(ctx context.Context, dbPath, ownerEmail string, _ bool, _ bool) error {
 	ownerEmail = strings.TrimSpace(ownerEmail)
-	if ownerEmail == "" {
-		return nil
-	}
-	u := sqliteuri.File(dbPath)
-	u.RawQuery = "_busy_timeout=5000"
-	db, err := sql.Open("sqlite3", u.String())
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
-	var hasUsers int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users'").Scan(&hasUsers); err != nil {
-		return err
-	}
-	if hasUsers > 0 {
-		if _, err := db.ExecContext(ctx, "UPDATE users SET email = ? WHERE id = (SELECT id FROM users ORDER BY created ASC LIMIT 1)", ownerEmail); err != nil {
+	if ownerEmail != "" {
+		u := sqliteuri.File(dbPath)
+		u.RawQuery = "_busy_timeout=5000"
+		db, err := sql.Open("sqlite3", u.String())
+		if err != nil {
+			return err
+		}
+		var hasUsers int
+		err = db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='users'").Scan(&hasUsers)
+		if err == nil && hasUsers > 0 {
+			_, err = db.ExecContext(ctx, "UPDATE users SET email = ? WHERE id = (SELECT id FROM users ORDER BY created ASC LIMIT 1)", ownerEmail)
+		}
+		closeErr := db.Close()
+		if err != nil {
 			return fmt.Errorf("reconcile owner email: %w", err)
 		}
+		if closeErr != nil {
+			return closeErr
+		}
 	}
-	var hasTokens int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ingest_tokens'").Scan(&hasTokens); err == nil && hasTokens > 0 {
-		_, _ = db.ExecContext(ctx, "DELETE FROM ingest_tokens")
-	}
-	return nil
+	return mirror.ScrubTables(ctx, dbPath, BackupScrubTables...)
 }

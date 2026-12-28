@@ -110,7 +110,7 @@ func Policy() appserver.Policy {
 		},
 		Observe:         Observe,
 		OAuthScope:      "echo",
-		PublicBodyLimit: 32 << 20,
+		PublicBodyLimit: (256 << 20) + (1 << 20),
 		Hosted: appserver.HostedBudget{
 			Label:     "echo",
 			Burst:     1200,

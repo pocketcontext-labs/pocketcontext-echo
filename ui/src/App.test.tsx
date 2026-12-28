@@ -109,6 +109,36 @@ describe("PocketContext Echo UI production invariants", () => {
     const searchBtn = screen.getByRole("button", { name: "Global Search" });
     expect(searchBtn.textContent).toContain("⌘K");
     expect(screen.getByText("Open in WhatsApp")).toBeTruthy();
+
+    // Clicking sidebar Backup opens the unified Backup & Restore modal with Download & Restore controls.
+    const restoreSpy = vi.spyOn(api, "restorePortableBackup").mockResolvedValue({
+      ok: true,
+      app: "echo",
+      version: "0.4.1",
+      format: "drop-backup/v1",
+      created_at: "2026-12-28T10:00:00Z",
+      total_rows: 42,
+      tables: { chats: 4, contacts: 8, messages: 30 },
+    });
+    const backupBtn = screen.getByRole("button", { name: "Backup" });
+    fireEvent.click(backupBtn);
+
+    const dialog = screen.getByRole("dialog", { name: "Backup & Restore" });
+    expect(dialog).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download Portable Backup" })).toBeTruthy();
+    const restoreBtn = screen.getByRole("button", { name: "Restore Backup" }) as HTMLButtonElement;
+    expect(restoreBtn.disabled).toBe(true);
+
+    const fileInput = screen.getByLabelText("Backup ZIP archive") as HTMLInputElement;
+    const mockFile = new File(["PK\x03\x04"], "echo-backup.zip", { type: "application/zip" });
+    fireEvent.change(fileInput, { target: { files: [mockFile] } });
+    expect(restoreBtn.disabled).toBe(false);
+
+    fireEvent.click(restoreBtn);
+    await waitFor(() => {
+      expect(restoreSpy).toHaveBeenCalledWith(mockFile);
+      expect(screen.getByText(/Restored 42 rows/)).toBeTruthy();
+    });
   });
 
   it("GlobalSearchView renders highlighted <mark> excerpts, facets, and CSP-safe blob avatars", async () => {

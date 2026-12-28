@@ -247,6 +247,16 @@ export interface ImportChatResponse {
   };
 }
 
+export interface PortableRestoreResult {
+  ok: boolean;
+  app: string;
+  version?: string;
+  format: string;
+  created_at?: string;
+  total_rows: number;
+  tables: Record<string, number>;
+}
+
 export function errorMessage(err: unknown): string {
   if (!err) return "Something went wrong.";
   if (typeof err === "string") return err;
@@ -431,5 +441,35 @@ export const api = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+
+  async restorePortableBackup(file: File): Promise<PortableRestoreResult> {
+    const form = new FormData();
+    form.append("file", file);
+    const headers: Record<string, string> = {};
+    if (pb.authStore.token) headers["Authorization"] = pb.authStore.token;
+    const resp = await fetch("/api/echo/portable-restore", {
+      method: "POST",
+      headers,
+      body: form,
+      credentials: "same-origin",
+    });
+    const text = await resp.text();
+    let parsed: (PortableRestoreResult & { message?: string }) | null = null;
+    try {
+      parsed = text ? (JSON.parse(text) as PortableRestoreResult & { message?: string }) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!resp.ok) {
+      if (resp.status === 401) {
+        pb.authStore.clear();
+      }
+      throw new Error(parsed?.message || text || `Restore failed (HTTP ${resp.status})`);
+    }
+    if (!parsed) {
+      throw new Error("Empty response from portable restore.");
+    }
+    return parsed;
   },
 };

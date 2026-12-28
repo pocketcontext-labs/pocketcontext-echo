@@ -148,6 +148,7 @@ func (c *PublicConfig) Route(method, path string) bool {
 			"/api/echo/write",
 			"/api/echo/agent-write",
 			"/api/echo/import-chat",
+			"/api/echo/portable-restore",
 			"/api/ingest/batch":
 			return true
 		}

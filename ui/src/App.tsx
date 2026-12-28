@@ -45,6 +45,7 @@ import {
   type ImportChatResponse,
   type StatsOverview,
 } from "./api";
+import BackupRestoreModal from "./BackupRestoreModal";
 import Brand from "./Brand";
 import GlobalSearchView, { HighlightedText } from "./GlobalSearchView";
 import Help from "./Help";
@@ -537,6 +538,8 @@ export default function App() {
   const highlightedMessageId = route.tab === "chats" ? route.messageId : "";
   const [navCollapsed, setNavCollapsed] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [restoreSeq, setRestoreSeq] = useState(0);
   const [bannerError, setBannerError] = useState("");
 
   // Overview state (Quick Global Search)
@@ -1494,10 +1497,11 @@ export default function App() {
         <button
           type="button"
           className="pc-btn pc-btn--ghost pc-btn--sm text-xs min-w-0 truncate"
-          title="Download sanitized portable backup ZIP"
-          onClick={() =>
-            void api.downloadPortableBackup().catch((err) => setBannerError(errorMessage(err)))
-          }
+          title="Backup & Restore portable ZIP archive"
+          onClick={() => {
+            setMobileMenu(false);
+            setBackupModalOpen(true);
+          }}
         >
           <Download size={14} />
           <span className="truncate">Backup</span>
@@ -1735,6 +1739,7 @@ export default function App() {
         {/* GLOBAL SEARCH TAB (#/search) */}
         {tab === "search" && (
           <GlobalSearchView
+            key={restoreSeq}
             hash={route.rawHash}
             focusSeq={searchFocusSeq}
             onNavigateHash={navigateHash}
@@ -3523,6 +3528,26 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      {/* Backup & Restore Modal */}
+      <BackupRestoreModal
+        open={backupModalOpen}
+        onClose={() => setBackupModalOpen(false)}
+        onRestored={() => {
+          setRestoreSeq((n) => n + 1);
+          setSelectedChat(null);
+          setSelectedChatContactId("");
+          setSelectedChatMemberCount(0);
+          setChatMessages([]);
+          setContactDetail(null);
+          setQuickSearchRes(null);
+          void loadOverview().catch(() => {});
+          if (tab === "chats") void loadChats().catch(() => {});
+          else if (tab === "contacts") void loadContacts().catch(() => {});
+          else if (tab === "messages") void loadMessages().catch(() => {});
+          else if (tab === "connect") void loadConnect().catch(() => {});
+        }}
+      />
 
       {/* Image Lightbox (CSP-safe blob: ObjectURL) */}
       {lightboxUrl && (
