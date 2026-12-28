@@ -24,11 +24,14 @@ export interface EchoContact {
   full_name: string;
   push_name: string;
   about: string;
+  avatar_data: string;
   notes: string;
   first_seen_at: string;
   last_seen_at: string;
   created: string;
   updated: string;
+  whatsapp_url?: string;
+  refresh_path?: string;
 }
 
 export interface EchoChat {
@@ -37,6 +40,9 @@ export interface EchoChat {
   chat_key: string;
   jid: string;
   chat_type: "dm" | "group" | "community" | "broadcast" | string;
+  is_archived: boolean;
+  list_order: number;
+  avatar_data: string;
   title: string;
   participant_names: string;
   description: string;
@@ -48,6 +54,8 @@ export interface EchoChat {
   last_seen_at: string;
   created: string;
   updated: string;
+  whatsapp_url?: string;
+  refresh_path?: string;
 }
 
 export interface EchoMessage {
@@ -62,6 +70,7 @@ export interface EchoMessage {
   quoted_sender: string;
   quoted_body: string;
   media_type: string;
+  media_thumb_data: string;
   sent_at: string;
   sent_precision: string;
   is_from_me: boolean;
@@ -70,6 +79,51 @@ export interface EchoMessage {
   last_seen_at: string;
   created: string;
   updated: string;
+  refresh_path?: string;
+}
+
+export interface EchoChatMember {
+  id: string;
+  chat_id: string;
+  contact_id: string;
+  dm_chat_id: string;
+  display_name: string;
+  push_name: string;
+  phone: string;
+  jid: string;
+  role: "admin" | "member" | string;
+  about: string;
+  notes: string;
+  avatar_data: string;
+  is_self: boolean;
+  messages_in_chat: number;
+  last_message_in_chat_at: string;
+  source: string;
+  last_seen_at: string;
+  whatsapp_url?: string;
+  refresh_path?: string;
+}
+
+export interface RefreshQueueResponse {
+  ok: boolean;
+  whatsapp_url: string;
+  pending_count: number;
+  job: {
+    id: string;
+    resource_type: string;
+    title_hash: string;
+  };
+}
+
+export interface ChatMembersResponse {
+  chat: EchoChat;
+  members: EchoChatMember[];
+  total_members: number;
+  filtered_members: number;
+  admin_count: number;
+  active_speakers_count: number;
+  dm_linked_count: number;
+  drawer_enriched_count: number;
 }
 
 export interface EchoIngestRun {
@@ -98,6 +152,7 @@ export interface StatsOverview {
   chats: number;
   dm_chats: number;
   group_chats: number;
+  archived_chats: number;
   messages: number;
   ingest_runs: number;
   active_tokens: number;
@@ -147,7 +202,12 @@ export function errorMessage(err: unknown): string {
   return "Request failed.";
 }
 
-async function authedJSON<T>(path: string, body?: unknown, method = "POST"): Promise<T> {
+async function authedJSON<T>(
+  path: string,
+  body?: unknown,
+  method = "POST",
+  opts: { retry?: boolean; keepalive?: boolean } = {},
+): Promise<T> {
   const headers: Record<string, string> = {};
   if (pb.authStore.token) {
     headers["Authorization"] = pb.authStore.token;
@@ -155,30 +215,61 @@ async function authedJSON<T>(path: string, body?: unknown, method = "POST"): Pro
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
-  const resp = await fetch(path, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    credentials: "same-origin",
-  });
-  const text = await resp.text();
-  let parsed: unknown = null;
-  try {
-    parsed = text ? JSON.parse(text) : null;
-  } catch {
-    parsed = { message: text };
-  }
-  if (!resp.ok) {
-    if (resp.status === 401) {
-      pb.authStore.clear();
+  const maxAttempts = opts.retry ? 3 : 1;
+  const retryDelays = [350, 900];
+  let lastErr: unknown = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const resp = await fetch(path, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        credentials: "same-origin",
+        keepalive: opts.keepalive,
+      });
+      if (
+        opts.retry &&
+        attempt < maxAttempts - 1 &&
+        (resp.status === 502 || resp.status === 503 || resp.status === 504)
+      ) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt] || 900));
+        continue;
+      }
+      const text = await resp.text();
+      let parsed: unknown = null;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch {
+        parsed = { message: text };
+      }
+      if (!resp.ok) {
+        if (resp.status === 401) {
+          pb.authStore.clear();
+        }
+        const msg =
+          (parsed &&
+          typeof parsed === "object" &&
+          "message" in parsed &&
+          typeof (parsed as { message: unknown }).message === "string"
+            ? (parsed as { message: string }).message
+            : "") || `HTTP ${resp.status}`;
+        throw new Error(msg);
+      }
+      return parsed as T;
+    } catch (err) {
+      lastErr = err;
+      const isNetworkErr =
+        err instanceof TypeError ||
+        (err instanceof Error && /failed to fetch|networkerror|load failed/i.test(err.message));
+      if (opts.retry && isNetworkErr && attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt] || 900));
+        continue;
+      }
+      throw err;
     }
-    const msg =
-      (parsed && typeof parsed === "object" && "message" in parsed && typeof (parsed as { message: unknown }).message === "string"
-        ? (parsed as { message: string }).message
-        : "") || `HTTP ${resp.status}`;
-    throw new Error(msg);
   }
-  return parsed as T;
+  throw lastErr instanceof Error ? lastErr : new Error("Request failed.");
 }
 
 export const api = {
@@ -248,15 +339,24 @@ export const api = {
   },
 
   read<T>(op: string, input: Record<string, unknown> = {}): Promise<T> {
-    return authedJSON<T>("/api/echo/read", { op, input });
+    return authedJSON<T>("/api/echo/read", { op, input }, "POST", { retry: true });
   },
 
   write<T>(op: string, input: Record<string, unknown> = {}): Promise<T> {
     return authedJSON<T>("/api/echo/write", { op, input });
   },
 
+  queueRefresh(resourceType: string, resourceId: string): Promise<RefreshQueueResponse> {
+    return authedJSON<RefreshQueueResponse>(
+      "/api/echo/write",
+      { op: "refresh.queue", input: { resource_type: resourceType, resource_id: resourceId } },
+      "POST",
+      { retry: true, keepalive: true },
+    );
+  },
+
   search(index: "messages" | "chats" | "contacts", query: string, limit = 20): Promise<SearchResponse> {
-    return authedJSON<SearchResponse>("/api/context/search", { index, query, limit });
+    return authedJSON<SearchResponse>("/api/context/search", { index, query, limit }, "POST", { retry: true });
   },
 
   async importChatFile(file: File, chatTitle: string, myName: string): Promise<ImportChatResponse> {

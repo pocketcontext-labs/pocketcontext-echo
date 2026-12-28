@@ -32,6 +32,8 @@ func TestPublicRouteAllowlistAndSecretIsolation(t *testing.T) {
 		{http.MethodPost, "/api/echo/import-chat"},
 		{http.MethodGet, "/api/echo/portable-backup"},
 		{http.MethodGet, "/api/ingest/ping"},
+		{http.MethodGet, "/api/ingest/enrichment-queue"},
+		{http.MethodHead, "/api/ingest/enrichment-queue"},
 		{http.MethodPost, "/api/ingest/batch"},
 		{http.MethodGet, "/favicon.ico"},
 		{http.MethodGet, "/apple-touch-icon.png"},
@@ -57,6 +59,8 @@ func TestPublicRouteAllowlistAndSecretIsolation(t *testing.T) {
 		{http.MethodGet, "/_/"},
 		{http.MethodPost, "/api/bundle/token"},
 		{http.MethodPost, "/api/bundle/flush"},
+		{http.MethodPost, "/api/ingest/enrichment-queue"},
+		{http.MethodDelete, "/api/ingest/enrichment-queue"},
 	}
 	for _, tc := range blocked {
 		if cfg.Route(tc[0], tc[1]) {

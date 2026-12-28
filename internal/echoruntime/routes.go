@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -164,6 +165,33 @@ func Register(app core.App, ctx appserver.RegisterContext) error {
 		se.Router.GET("/api/ingest/ping", pingHandler)
 		se.Router.HEAD("/api/ingest/ping", pingHandler)
 
+		// PII-free enrichment queue for opt-in Chrome extension Autopilot (X-Echo-Ingest-Token or owner auth).
+		enrichmentQueueHandler := func(re *core.RequestEvent) error {
+			if re.Auth == nil {
+				if _, err := AuthenticateIngestToken(app, re.Request.Header.Get(IngestTokenHeader)); err != nil {
+					return re.UnauthorizedError(err.Error(), nil)
+				}
+			}
+			re.Response.Header().Set("Cache-Control", "no-store")
+			if re.Request.Method == http.MethodHead {
+				return re.NoContent(http.StatusOK)
+			}
+			kinds := ParseEnrichmentKinds(re.Request.URL.Query().Get("kinds"))
+			limit := 25
+			if rawLimit := strings.TrimSpace(re.Request.URL.Query().Get("limit")); rawLimit != "" {
+				if parsed, err := strconv.Atoi(rawLimit); err == nil {
+					limit = parsed
+				}
+			}
+			queue, err := BuildEnrichmentQueue(app, kinds, limit)
+			if err != nil {
+				return re.InternalServerError("Could not build enrichment queue.", err)
+			}
+			return re.JSON(http.StatusOK, queue)
+		}
+		se.Router.GET("/api/ingest/enrichment-queue", enrichmentQueueHandler)
+		se.Router.HEAD("/api/ingest/enrichment-queue", enrichmentQueueHandler)
+
 		// Write-only Chrome extension batch ingest (X-Echo-Ingest-Token only).
 		se.Router.POST("/api/ingest/batch", func(re *core.RequestEvent) error {
 			if _, err := AuthenticateIngestToken(app, re.Request.Header.Get(IngestTokenHeader)); err != nil {
@@ -182,6 +210,7 @@ func Register(app core.App, ctx appserver.RegisterContext) error {
 			return re.JSON(http.StatusOK, res)
 		})
 
+		registerReaderIcons(se)
 		return se.Next()
 	})
 	return nil

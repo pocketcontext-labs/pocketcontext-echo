@@ -31,16 +31,41 @@ func TestRewriteExtensionIngestOrigin(t *testing.T) {
 		}
 	})
 
-	t.Run("allows chrome-extension origin on GET /api/ingest/ping with ingest token", func(t *testing.T) {
-		in := httptest.NewRequest(http.MethodGet, "https://echo.example/api/ingest/ping", nil)
+	t.Run("allows chrome-extension origin on GET and HEAD /api/ingest/ping and /api/ingest/enrichment-queue with ingest token", func(t *testing.T) {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			for _, path := range []string{"/api/ingest/ping", "/api/ingest/enrichment-queue?kinds=chats,history&limit=25"} {
+				in := httptest.NewRequest(method, "https://echo.example"+path, nil)
+				in.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
+				in.Header.Set("X-Echo-Ingest-Token", "echo_ing_1234567890abcdef")
+				in.Header.Set("Cookie", "pb_auth=secret")
+				in.Header.Set("Authorization", "Bearer jwt")
+				out := in.Clone(in.Context())
+
+				rewriteExtensionIngestOrigin(in, out)
+
+				if got := out.Header.Get("Origin"); got != "" {
+					t.Fatalf("%s %s: expected Origin stripped, got %q", method, path, got)
+				}
+				if got := out.Header.Get("Cookie"); got != "" {
+					t.Fatalf("%s %s: expected Cookie stripped, got %q", method, path, got)
+				}
+				if got := out.Header.Get("Authorization"); got != "" {
+					t.Fatalf("%s %s: expected Authorization stripped, got %q", method, path, got)
+				}
+			}
+		}
+	})
+
+	t.Run("preserves chrome-extension origin on POST /api/ingest/enrichment-queue", func(t *testing.T) {
+		in := httptest.NewRequest(http.MethodPost, "https://echo.example/api/ingest/enrichment-queue", nil)
 		in.Header.Set("Origin", "chrome-extension://abcdefghijklmnop")
 		in.Header.Set("X-Echo-Ingest-Token", "echo_ing_1234567890abcdef")
 		out := in.Clone(in.Context())
 
 		rewriteExtensionIngestOrigin(in, out)
 
-		if got := out.Header.Get("Origin"); got != "" {
-			t.Fatalf("expected Origin stripped, got %q", got)
+		if got := out.Header.Get("Origin"); got != "chrome-extension://abcdefghijklmnop" {
+			t.Fatalf("expected Origin preserved on POST enrichment-queue, got %q", got)
 		}
 	})
 

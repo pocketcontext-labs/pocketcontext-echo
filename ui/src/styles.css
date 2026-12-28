@@ -311,3 +311,32 @@
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
   }
 }
+
+@keyframes echoMsgHighlightPulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pc-accent) 55%, transparent);
+    transform: scale(1);
+  }
+  20% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--pc-accent) 32%, transparent);
+    transform: scale(1.015);
+  }
+  42% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--pc-accent) 65%, transparent);
+    transform: scale(1);
+  }
+  65% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--pc-accent) 26%, transparent);
+    transform: scale(1.01);
+  }
+  100% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--pc-accent) 55%, transparent);
+    transform: scale(1);
+  }
+}
+
+.echo-msg-highlight {
+  border-color: var(--pc-accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pc-accent) 55%, transparent);
+  animation: echoMsgHighlightPulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}

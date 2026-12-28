@@ -115,7 +115,8 @@ func TestSQLReaderDeniesSQLiteInternalsAndSecrets(t *testing.T) {
 		CREATE TABLE ingest_tokens(id TEXT PRIMARY KEY, label TEXT, token_prefix TEXT, token_hash TEXT, last_used_at TEXT, revoked_at TEXT, created TEXT);
 		CREATE TABLE echo_settings(id TEXT PRIMARY KEY, key TEXT, value_json TEXT, updated TEXT);
 		CREATE TABLE contacts(id TEXT PRIMARY KEY, natural_key TEXT, jid TEXT, phone TEXT, full_name TEXT, push_name TEXT, about TEXT, notes TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
-		CREATE TABLE chats(id TEXT PRIMARY KEY, natural_key TEXT, chat_key TEXT, jid TEXT, chat_type TEXT, title TEXT, participant_names TEXT, description TEXT, last_message_at TEXT, last_message_preview TEXT, message_count INTEGER, notes TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
+		CREATE TABLE chats(id TEXT PRIMARY KEY, natural_key TEXT, chat_key TEXT, jid TEXT, chat_type TEXT, is_archived INTEGER, list_order INTEGER, title TEXT, participant_names TEXT, description TEXT, last_message_at TEXT, last_message_preview TEXT, message_count INTEGER, notes TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
+		CREATE TABLE chat_members(id TEXT PRIMARY KEY, natural_key TEXT, chat_id TEXT, contact_id TEXT, display_name TEXT, push_name TEXT, phone TEXT, jid TEXT, role TEXT, about TEXT, is_self INTEGER, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE messages(id TEXT PRIMARY KEY, natural_key TEXT, chat_id TEXT, message_uid TEXT, sender_contact_id TEXT, sender_name TEXT, body TEXT, quoted_sender TEXT, quoted_body TEXT, media_type TEXT, sent_at TEXT, sent_precision TEXT, is_from_me INTEGER, source TEXT, first_seen_at TEXT, last_seen_at TEXT, created TEXT, updated TEXT);
 		CREATE TABLE ingest_runs(id TEXT PRIMARY KEY, source TEXT, surface TEXT, items_received INTEGER, items_upserted INTEGER, items_skipped INTEGER, page_url TEXT, created TEXT);
 		CREATE VIRTUAL TABLE messages_fts USING fts5(sender_name, body);
@@ -123,7 +124,7 @@ func TestSQLReaderDeniesSQLiteInternalsAndSecrets(t *testing.T) {
 		INSERT INTO ingest_tokens VALUES ('tok000000000001','Mac Chrome','echo_ing_1234','deadbeef','','','2026-01-01');
 		INSERT INTO echo_settings VALUES ('set000000000001','mcp_redirect_exceptions','[]','2026-01-01');
 		INSERT INTO contacts VALUES ('cnt000000000001','jid:393401234567@c.us','393401234567@c.us','+39 340 123 4567','Ada Lovelace','Ada','Analytical engine','','2026-01-01','2026-01-01','2026-01-01','2026-01-01');
-		INSERT INTO chats VALUES ('cht000000000001','jid:393401234567@c.us','jid:393401234567@c.us','393401234567@c.us','dm','Ada Lovelace','','','2026-01-01T10:00:00Z','Hello Echo',12,'','2026-01-01','2026-01-01','2026-01-01','2026-01-01');
+		INSERT INTO chats VALUES ('cht000000000001','jid:393401234567@c.us','jid:393401234567@c.us','393401234567@c.us','dm',0,1,'Ada Lovelace','','','2026-01-01T10:00:00Z','Hello Echo',12,'','2026-01-01','2026-01-01','2026-01-01','2026-01-01');
 		INSERT INTO messages VALUES ('msg000000000001','uid:true_393401234567@c.us_ABC','cht000000000001','true_393401234567@c.us_ABC','cnt000000000001','Ada Lovelace','Hello Echo','','','','2026-01-01T10:00:00Z','second',0,'whatsapp_dom','2026-01-01','2026-01-01','2026-01-01','2026-01-01');
 		INSERT INTO messages_fts(sender_name, body) SELECT sender_name, body FROM messages;`); err != nil {
 		t.Fatal(err)

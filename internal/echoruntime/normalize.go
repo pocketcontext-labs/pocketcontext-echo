@@ -267,6 +267,8 @@ func NormalizeMediaType(raw string) string {
 		return "location"
 	case "poll":
 		return "poll"
+	case "call", "video_call", "voice_call":
+		return "call"
 	default:
 		return "media"
 	}
@@ -294,6 +296,55 @@ func cleanInvisible(s string) string {
 
 func nowUTC() string {
 	return time.Now().UTC().Format(time.RFC3339)
+}
+
+const (
+	maxAvatarDataBytes     = 48 * 1024
+	maxMediaThumbDataBytes = 96 * 1024
+)
+
+// ValidateAvatarData verifies that raw is a safe, bounded base64 data URI for a
+// WebP, JPEG, or PNG image (rejects SVG/HTML/arbitrary schemes). Returns "" if invalid.
+func ValidateAvatarData(raw string) string {
+	return validateImageDataURI(raw, maxAvatarDataBytes)
+}
+
+// ValidateMediaThumbData verifies that raw is a safe, bounded base64 data URI for a
+// WebP, JPEG, or PNG message thumbnail (<= 96 KiB).
+func ValidateMediaThumbData(raw string) string {
+	return validateImageDataURI(raw, maxMediaThumbDataBytes)
+}
+
+func validateImageDataURI(raw string, maxBytes int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > maxBytes {
+		return ""
+	}
+	var payload string
+	switch {
+	case strings.HasPrefix(s, "data:image/webp;base64,"):
+		payload = strings.TrimPrefix(s, "data:image/webp;base64,")
+	case strings.HasPrefix(s, "data:image/jpeg;base64,"):
+		payload = strings.TrimPrefix(s, "data:image/jpeg;base64,")
+	case strings.HasPrefix(s, "data:image/png;base64,"):
+		payload = strings.TrimPrefix(s, "data:image/png;base64,")
+	default:
+		return ""
+	}
+	if len(payload) < 16 {
+		return ""
+	}
+	for i := 0; i < len(payload); i++ {
+		c := payload[i]
+		ok := (c >= 'A' && c <= 'Z') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') ||
+			c == '+' || c == '/' || c == '='
+		if !ok {
+			return ""
+		}
+	}
+	return s
 }
 
 func truncateText(s string, maxRunes int) string {

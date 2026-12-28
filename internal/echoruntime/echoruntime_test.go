@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/pocketcontext-labs/pocketcontext-core/portablebackup"
 )
@@ -357,5 +358,199 @@ func TestDispatchReadAndWriteOps(t *testing.T) {
 	ex, err := MCPRedirectExceptions(app)
 	if err != nil || len(ex) != 1 || ex[0] != "https://claude.ai/api/mcp/auth_callback" {
 		t.Fatalf("MCPRedirectExceptions: %v %v", ex, err)
+	}
+}
+
+func TestSidebarAuthoritativeHealingAndPoisonedMessageHealing(t *testing.T) {
+	app := newTestApp(t)
+	todayDate := nowUTC()[:10]
+
+	// 1. Seed a poisoned audio message stamped with today's capture day + 20:26 UTC.
+	_, err := IngestBatch(app, IngestBatchRequest{
+		Source: "whatsapp_dom",
+		Messages: []IngestMessage{{
+			ChatJID:       "393401234567@c.us",
+			ChatTitle:     "Zio #blackberry",
+			ChatType:      "dm",
+			MediaType:     "audio",
+			SentAt:        todayDate + "T20:26:00Z",
+			SentPrecision: "minute",
+			IsFromMe:      true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("seed poisoned audio: %v", err)
+	}
+
+	// 2. Live sidebar update (list_order > 0) must heal the poisoned chat preview/date immediately.
+	_, err = IngestBatch(app, IngestBatchRequest{
+		Source: "whatsapp_dom",
+		Chats: []IngestChat{{
+			Title:              "Zio #blackberry",
+			ListOrder:          3,
+			LastMessageAt:      "2026-12-17T11:34:00Z",
+			LastMessagePreview: "A prima vista!",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("authoritative sidebar ingest: %v", err)
+	}
+	chatRec, err := app.FindFirstRecordByFilter("chats", "title = 'Zio #blackberry'")
+	if err != nil || chatRec == nil {
+		t.Fatalf("find chat: %v", err)
+	}
+	if chatRec.GetString("last_message_preview") != "A prima vista!" || chatRec.GetString("last_message_at") != "2026-12-17T11:34:00Z" {
+		t.Fatalf("sidebar did not heal poisoned chat summary: at=%q preview=%q", chatRec.GetString("last_message_at"), chatRec.GetString("last_message_preview"))
+	}
+
+	// 3. Re-ingesting the audio with its true Oct 30 date heals the poisoned record in place without duplicates.
+	_, err = IngestBatch(app, IngestBatchRequest{
+		Source: "whatsapp_dom",
+		Messages: []IngestMessage{{
+			ChatJID:       "393401234567@c.us",
+			ChatTitle:     "Zio #blackberry",
+			ChatType:      "dm",
+			MediaType:     "audio",
+			SentAt:        "2026-10-30T20:26:00Z",
+			SentPrecision: "minute",
+			IsFromMe:      true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("heal audio: %v", err)
+	}
+	msgs, err := app.FindRecordsByFilter("messages", "chat_id = {:cid}", "", 10, 0, dbx.Params{"cid": chatRec.Id})
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 healed audio message (no duplicate), got %d", len(msgs))
+	}
+	if msgs[0].GetString("sent_at") != "2026-10-30T20:26:00Z" {
+		t.Fatalf("expected healed sent_at 2026-10-30T20:26:00Z, got %q", msgs[0].GetString("sent_at"))
+	}
+}
+
+func TestChatMembersIngestAndMerge(t *testing.T) {
+	app := newTestApp(t)
+	tinyWebp := "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+
+	// Seed a 1:1 DM with Aemal Sayer + a group chat + messages + scraped drawer members.
+	_, err := IngestBatch(app, IngestBatchRequest{
+		Source: "whatsapp_dom",
+		Chats: []IngestChat{
+			{
+				JID:      "491751112233@c.us",
+				ChatType: "dm",
+				Title:    "Aemal Sayer",
+			},
+			{
+				JID:              "120363012345678@g.us",
+				ChatType:         "group",
+				Title:            "Full Day with Aemal at NLND",
+				ParticipantNames: "~ Adeel, ~ Aemal Sayer, +49 175 2246038, You",
+			},
+		},
+		Messages: []IngestMessage{
+			{
+				ChatJID:    "120363012345678@g.us",
+				ChatTitle:  "Full Day with Aemal at NLND",
+				ChatType:   "group",
+				SenderJID:  "491751112233@c.us",
+				SenderName: "Aemal Sayer",
+				Body:       "Welcome everyone!",
+				SentAt:     "2026-12-16T09:58:00Z",
+			},
+		},
+		Members: []IngestChatMember{
+			{
+				ChatJID:     "120363012345678@g.us",
+				ChatTitle:   "Full Day with Aemal at NLND",
+				DisplayName: "Aemal Sayer",
+				PushName:    "~ Aemal Sayer",
+				Phone:       "+49 175 1112233",
+				Role:        "Group admin",
+				About:       "Building AI communities",
+				AvatarData:  tinyWebp,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("IngestBatch members: %v", err)
+	}
+
+	grp, err := app.FindFirstRecordByFilter("chats", "jid = '120363012345678@g.us'")
+	if err != nil || grp == nil {
+		t.Fatalf("find group: %v", err)
+	}
+	resAny, err := DispatchRead(app, "chat.members", map[string]any{"id": grp.Id})
+	if err != nil {
+		t.Fatalf("chat.members: %v", err)
+	}
+	res := resAny.(map[string]any)
+	if res["total_members"].(int) != 4 {
+		t.Fatalf("expected 4 merged members, got %v", res["total_members"])
+	}
+	if res["admin_count"].(int) != 1 || res["active_speakers_count"].(int) != 1 || res["dm_linked_count"].(int) != 1 {
+		t.Fatalf("unexpected member summary counts: %+v", res)
+	}
+	members := res["members"].([]*mergedMember)
+	if members[0].DisplayName != "Aemal Sayer" || members[0].Role != "admin" || members[0].AvatarData != tinyWebp || members[0].DMChatID == "" || members[0].MessagesInChat != 1 {
+		t.Fatalf("expected Aemal Sayer first with admin+avatar+DM+1 msg, got %+v", members[0])
+	}
+}
+
+func TestRefreshBacklogQueueAndComplete(t *testing.T) {
+	app := newTestApp(t)
+	_, err := IngestBatch(app, IngestBatchRequest{
+		Source: "whatsapp_dom",
+		Chats: []IngestChat{{
+			JID:      "393401234567@c.us",
+			ChatType: "dm",
+			Title:    "Ada Montemagno",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("seed chat: %v", err)
+	}
+	ch, err := app.FindFirstRecordByFilter("chats", "jid = '393401234567@c.us'")
+	if err != nil || ch == nil {
+		t.Fatalf("find chat: %v", err)
+	}
+
+	resAny, err := DispatchWrite(app, "refresh.queue", map[string]any{
+		"resource_type": "chat",
+		"resource_id":   ch.Id,
+	})
+	if err != nil {
+		t.Fatalf("refresh.queue: %v", err)
+	}
+	res := resAny.(RefreshQueueResult)
+	if res.WhatsAppURL != "https://web.whatsapp.com/send?phone=393401234567" {
+		t.Fatalf("unexpected whatsapp_url: %q", res.WhatsAppURL)
+	}
+	if res.Job.TitleHash != TitleHash("Ada Montemagno") {
+		t.Fatalf("unexpected title_hash: %q", res.Job.TitleHash)
+	}
+
+	// Exposed strictly PII-free on enrichment queue.
+	q, err := BuildEnrichmentQueue(app, ParseEnrichmentKinds(""), 25)
+	if err != nil {
+		t.Fatalf("BuildEnrichmentQueue: %v", err)
+	}
+	if len(q.PendingRefreshes) != 1 || q.PendingRefreshes[0].ID != res.Job.ID {
+		t.Fatalf("expected 1 pending refresh, got %+v", q.PendingRefreshes)
+	}
+
+	// Completing via IngestBatch removes it from backlog.
+	_, err = IngestBatch(app, IngestBatchRequest{
+		Source:             "whatsapp_dom",
+		RefreshCompletedID: res.Job.ID,
+	})
+	if err != nil {
+		t.Fatalf("complete refresh batch: %v", err)
+	}
+	if got := ListPendingRefreshHints(app); len(got) != 0 {
+		t.Fatalf("expected empty refresh backlog after completion, got %+v", got)
 	}
 }

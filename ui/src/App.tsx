@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  Activity,
+  ArrowLeft,
   Check,
+  Chrome,
   Copy,
   Download,
+  ExternalLink,
   FileText,
-  KeyRound,
-  LayoutDashboard,
+  Info,
   LogOut,
+  Menu,
   MessageSquare,
   MessagesSquare,
   Moon,
+  PanelLeft,
+  Phone,
   Plus,
-  RefreshCw,
   Search,
   Shield,
   StickyNote,
@@ -19,11 +24,13 @@ import {
   Trash2,
   Upload,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import {
   api,
   errorMessage,
+  type ChatMembersResponse,
   type EchoChat,
   type EchoContact,
   type EchoMessage,
@@ -37,16 +44,179 @@ import SignIn from "./SignIn";
 import { isSigninHash, oauthTargetFromHash } from "./oauthReturn";
 import { useColorScheme } from "./theme";
 
-type TabId = "overview" | "chats" | "contacts" | "messages" | "export" | "connect";
+type TabId = "overview" | "chats" | "contacts" | "messages" | "export" | "connect" | "open-wa";
+type ChatFilterType = "all" | "dm" | "group" | "archived";
+type MemberRoleFilter = "all" | "admin" | "active" | "dm";
+type SearchIndex = "messages" | "chats" | "contacts";
 
-function parseTabFromHash(hash: string): TabId {
-  const clean = hash.replace(/^#\/?/, "").split("?")[0].toLowerCase();
-  if (clean === "chats") return "chats";
-  if (clean === "contacts") return "contacts";
-  if (clean === "messages") return "messages";
-  if (clean === "export") return "export";
-  if (clean === "connect") return "connect";
-  return "overview";
+interface AppRoute {
+  tab: TabId;
+  chatId: string;
+  chatSubView: "thread" | "members";
+  chatFilter: ChatFilterType;
+  chatQuery: string;
+  memberRole: MemberRoleFilter;
+  memberQuery: string;
+  messageId: string;
+  contactId: string;
+  contactQuery: string;
+  messageQuery: string;
+  searchIndex: SearchIndex;
+  searchQuery: string;
+  openWaType: string;
+  openWaId: string;
+}
+
+function parseRouteFromHash(hash: string): AppRoute {
+  const raw = (hash || "").replace(/^#\/?/, "");
+  const qIdx = raw.indexOf("?");
+  const pathPart = (qIdx >= 0 ? raw.slice(0, qIdx) : raw).replace(/^\/+|\/+$/g, "");
+  const params = new URLSearchParams(qIdx >= 0 ? raw.slice(qIdx + 1) : "");
+  const segments = pathPart ? pathPart.split("/").filter(Boolean) : [];
+  const head = (segments[0] || "").toLowerCase();
+  const safeDecode = (s: string | undefined) => {
+    if (!s) return "";
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+
+  const base: AppRoute = {
+    tab: "overview",
+    chatId: "",
+    chatSubView: "thread",
+    chatFilter: "all",
+    chatQuery: "",
+    memberRole: "all",
+    memberQuery: "",
+    messageId: "",
+    contactId: "",
+    contactQuery: "",
+    messageQuery: "",
+    searchIndex: "messages",
+    searchQuery: "",
+    openWaType: "",
+    openWaId: "",
+  };
+
+  if (head === "open-wa") {
+    base.tab = "open-wa";
+    base.openWaType = safeDecode(segments[1]).toLowerCase();
+    base.openWaId = safeDecode(segments[2]);
+    return base;
+  }
+
+  if (head === "chats") {
+    base.tab = "chats";
+    base.chatId = safeDecode(segments[1]);
+    if (base.chatId && (segments[2] || "").toLowerCase() === "members") {
+      const r = (params.get("role") || "").toLowerCase();
+      base.chatSubView = "members";
+      base.memberRole = r === "admin" || r === "active" || r === "dm" ? r : "all";
+      base.memberQuery = params.get("q") || "";
+      return base;
+    }
+    const f = (params.get("filter") || "").toLowerCase();
+    base.chatFilter = f === "dm" || f === "group" || f === "archived" ? f : "all";
+    base.chatQuery = params.get("q") || "";
+    base.messageId = params.get("msg") || "";
+    return base;
+  }
+  if (head === "contacts") {
+    base.tab = "contacts";
+    base.contactId = safeDecode(segments[1]);
+    base.contactQuery = params.get("q") || "";
+    return base;
+  }
+  if (head === "messages") {
+    base.tab = "messages";
+    base.messageId = safeDecode(segments[1]);
+    base.messageQuery = params.get("q") || "";
+    return base;
+  }
+  if (head === "export") {
+    base.tab = "export";
+    return base;
+  }
+  if (head === "connect") {
+    base.tab = "connect";
+    return base;
+  }
+  const idx = (params.get("index") || "").toLowerCase();
+  base.tab = "overview";
+  base.searchIndex = idx === "chats" || idx === "contacts" ? idx : "messages";
+  base.searchQuery = params.get("q") || "";
+  return base;
+}
+
+function buildOverviewHref(searchIndex: SearchIndex = "messages", searchQuery = ""): string {
+  const params = new URLSearchParams();
+  if (searchQuery.trim()) {
+    params.set("index", searchIndex);
+    params.set("q", searchQuery.trim());
+  } else if (searchIndex !== "messages") {
+    params.set("index", searchIndex);
+  }
+  const qs = params.toString();
+  return qs ? `#/?${qs}` : "#/";
+}
+
+function buildChatHref(
+  chatId = "",
+  filter: ChatFilterType = "all",
+  query = "",
+  msgId = "",
+): string {
+  const base = chatId ? `#/chats/${encodeURIComponent(chatId)}` : "#/chats";
+  const params = new URLSearchParams();
+  if (filter && filter !== "all") params.set("filter", filter);
+  if (query.trim()) params.set("q", query.trim());
+  if (msgId) params.set("msg", msgId);
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+function buildChatMembersHref(
+  chatId: string,
+  role: MemberRoleFilter = "all",
+  query = "",
+): string {
+  const base = `#/chats/${encodeURIComponent(chatId)}/members`;
+  const params = new URLSearchParams();
+  if (role && role !== "all") params.set("role", role);
+  if (query.trim()) params.set("q", query.trim());
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+function buildContactsHref(contactId = "", query = ""): string {
+  const base = contactId ? `#/contacts/${encodeURIComponent(contactId)}` : "#/contacts";
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+function buildMessagesHref(messageId = "", query = ""): string {
+  const base = messageId ? `#/messages/${encodeURIComponent(messageId)}` : "#/messages";
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+function buildTabHref(tab: TabId): string {
+  if (tab === "overview") return "#/";
+  return `#/${tab}`;
+}
+
+function buildOpenWaHref(
+  resourceType: "chat" | "members" | "contact" | "message",
+  resourceId: string,
+): string {
+  return `#/open-wa/${encodeURIComponent(resourceType)}/${encodeURIComponent(resourceId)}`;
 }
 
 function formatDateTime(iso: string): string {
@@ -67,14 +237,264 @@ function formatShortTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) {
-    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfTarget) / 86_400_000);
+  if (diffDays === 0) {
+    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
   }
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  if (diffDays === 1) {
+    return "Yesterday";
+  }
+  if (diffDays > 1 && diffDays < 7) {
+    return d.toLocaleDateString("en-US", { weekday: "long" });
+  }
+  return d.toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "numeric" });
+}
+
+const AVATAR_PALETTES = [
+  { bg: "#dbeafe", fg: "#1e3a8a" }, // soft blue (like CK)
+  { bg: "#ede0d4", fg: "#5c4033" }, // warm tan (like MB)
+  { bg: "#dcfce7", fg: "#166534" }, // soft green
+  { bg: "#fce7f3", fg: "#9d174d" }, // soft rose
+  { bg: "#fef3c7", fg: "#92400e" }, // soft amber
+  { bg: "#e0e7ff", fg: "#3730a3" }, // soft indigo
+  { bg: "#f3e8ff", fg: "#6b21a8" }, // soft purple
+  { bg: "#ccfbf1", fg: "#115e59" }, // soft teal
+];
+
+function avatarInitials(name: string): string {
+  const clean = (name || "").trim();
+  if (!clean) return "?";
+  if (/^\+?\d[\d\s\-()]+$/.test(clean)) {
+    const digits = clean.replace(/\D/g, "");
+    return digits.slice(-2) || "#";
+  }
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
+function avatarPaletteFor(name: string): { bg: string; fg: string } {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_PALETTES[hash % AVATAR_PALETTES.length];
+}
+
+const blobAvatarCache = new Map<string, string>();
+const MAX_BLOB_AVATAR_CACHE = 600;
+
+/**
+ * Converts a stored `data:image/*;base64,...` URI into a cached same-origin
+ * `blob:` ObjectURL so avatars comply strictly with PocketContext Drop's
+ * `img-src 'self' blob:` CSP (which intentionally disallows `data:` images)
+ * without triggering extra per-avatar HTTP requests.
+ */
+function dataUriToBlobUrl(dataUri?: string): string {
+  if (!dataUri || !dataUri.startsWith("data:image/")) return "";
+  const cached = blobAvatarCache.get(dataUri);
+  if (cached) return cached;
+  const comma = dataUri.indexOf(",");
+  if (comma === -1) return "";
+  const header = dataUri.slice(5, comma);
+  if (!header.endsWith(";base64")) return "";
+  const mime = header.slice(0, -";base64".length).toLowerCase();
+  if (mime !== "image/webp" && mime !== "image/jpeg" && mime !== "image/png") return "";
+  try {
+    const bin = atob(dataUri.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    if (blobAvatarCache.size >= MAX_BLOB_AVATAR_CACHE) {
+      const oldestKey = blobAvatarCache.keys().next().value;
+      if (oldestKey) {
+        const oldestUrl = blobAvatarCache.get(oldestKey);
+        if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+        blobAvatarCache.delete(oldestKey);
+      }
+    }
+    blobAvatarCache.set(dataUri, url);
+    return url;
+  } catch {
+    return "";
+  }
+}
+
+function formatBubbleClock(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function messageDayKey(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function formatDateDividerLabel(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startToday - startTarget) / 86_400_000);
+  if (diffDays === 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  if (diffDays > 1 && diffDays < 7) {
+    return d.toLocaleDateString("en-US", { weekday: "long" });
+  }
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function isEmojiOnlyText(text: string): boolean {
+  const s = text.trim();
+  if (!s || s.length > 16) return false;
+  // Matches 1-3 pictographic emoji clusters without letters or digits.
+  return !/[A-Za-z0-9]/.test(s) && /\p{Extended_Pictographic}/u.test(s);
+}
+
+function renderLinkifiedText(text: string) {
+  const parts = text.split(/(https?:\/\/[^\s]+)/g);
+  return parts.map((part, idx) => {
+    if (/^https?:\/\//.test(part)) {
+      return (
+        <a
+          key={idx}
+          href={part}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-[var(--pc-accent)] underline break-all"
+        >
+          {part}
+        </a>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function MessageMediaThumb({
+  src,
+  alt,
+  onLoaded,
+}: {
+  src?: string;
+  alt?: string;
+  onLoaded?: () => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const blobUrl = useMemo(() => dataUriToBlobUrl(src), [src]);
+  useEffect(() => {
+    setFailed(false);
+  }, [blobUrl]);
+  if (!blobUrl || failed) return null;
+  return (
+    <img
+      src={blobUrl}
+      alt={alt || "Photo"}
+      decoding="async"
+      onLoad={onLoaded}
+      onError={() => setFailed(true)}
+      className="rounded-lg max-w-[260px] max-h-[300px] w-auto h-auto object-cover border border-[var(--pc-border)] block"
+    />
+  );
+}
+
+const SENDER_NAME_COLORS = [
+  "#0f766e", // teal
+  "#1d4ed8", // blue
+  "#7c3aed", // violet
+  "#be123c", // rose
+  "#b45309", // amber
+  "#15803d", // green
+  "#0369a1", // sky
+  "#a21caf", // fuchsia
+];
+
+function senderColorFor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  }
+  return SENDER_NAME_COLORS[hash % SENDER_NAME_COLORS.length];
+}
+
+function formatChatTypeLabel(chatType: string): string {
+  switch ((chatType || "").toLowerCase()) {
+    case "dm":
+      return "Direct";
+    case "group":
+      return "Group";
+    case "community":
+      return "Community";
+    case "broadcast":
+      return "Broadcast";
+    default:
+      return chatType || "Direct";
+  }
+}
+
+function parseParticipantList(raw: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => Boolean(p) && p !== "~" && p !== "…");
+}
+
+function ChatAvatar({
+  name,
+  src,
+  size = 44,
+}: {
+  name: string;
+  src?: string;
+  size?: number;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const blobUrl = useMemo(() => dataUriToBlobUrl(src), [src]);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [blobUrl]);
+
+  const palette = avatarPaletteFor(name || "?");
+  const style = { width: size, height: size };
+  if (blobUrl && !imgFailed) {
+    return (
+      <img
+        src={blobUrl}
+        alt=""
+        loading="lazy"
+        onError={() => setImgFailed(true)}
+        style={style}
+        className="rounded-full object-cover shrink-0 border border-[var(--pc-border)] bg-[var(--pc-surface-subtle)]"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      style={{
+        ...style,
+        backgroundColor: palette.bg,
+        color: palette.fg,
+        fontSize: Math.max(11, Math.round(size * 0.34)),
+      }}
+      className="rounded-full shrink-0 inline-flex items-center justify-center font-semibold tracking-tight select-none"
+    >
+      {avatarInitials(name)}
+    </span>
+  );
 }
 
 function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
@@ -100,43 +520,60 @@ export default function App() {
   const [scheme, setScheme] = useColorScheme();
   const [signedIn, setSignedIn] = useState(() => api.isSignedIn());
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [tab, setTab] = useState<TabId>(() =>
-    typeof window !== "undefined" ? parseTabFromHash(window.location.hash) : "overview",
+  const [route, setRoute] = useState<AppRoute>(() =>
+    typeof window !== "undefined" ? parseRouteFromHash(window.location.hash) : parseRouteFromHash(""),
   );
+  const tab = route.tab;
+  const chatFilterType = route.chatFilter;
+  const highlightedMessageId = route.tab === "chats" ? route.messageId : "";
+  const [navCollapsed, setNavCollapsed] = useState(false);
+  const [mobileMenu, setMobileMenu] = useState(false);
   const [bannerError, setBannerError] = useState("");
 
   // Overview state
   const [stats, setStats] = useState<StatsOverview | null>(null);
-  const [searchIndex, setSearchIndex] = useState<"messages" | "chats" | "contacts">("messages");
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState<SearchIndex>(() => route.searchIndex);
+  const [searchQuery, setSearchQuery] = useState(() => route.searchQuery);
   const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
 
   // Chats state
   const [chats, setChats] = useState<EchoChat[]>([]);
-  const [chatFilterType, setChatFilterType] = useState<"all" | "dm" | "group">("all");
-  const [chatQuery, setChatQuery] = useState("");
-  const [selectedChatId, setSelectedChatId] = useState<string>("");
+  const [chatQuery, setChatQuery] = useState(() => route.chatQuery);
   const [selectedChat, setSelectedChat] = useState<EchoChat | null>(null);
+  const [selectedChatContactId, setSelectedChatContactId] = useState<string>("");
+  const [selectedChatMemberCount, setSelectedChatMemberCount] = useState<number>(0);
   const [chatMessages, setChatMessages] = useState<EchoMessage[]>([]);
   const [loadingChat, setLoadingChat] = useState(false);
+  const [chatMembersData, setChatMembersData] = useState<ChatMembersResponse | null>(null);
+  const [loadingMembers, setLoadingMembers] = useState(false);
+  const [memberQuery, setMemberQuery] = useState(() => route.memberQuery);
+  const [showChatInfo, setShowChatInfo] = useState(false);
   const [editingChatNote, setEditingChatNote] = useState(false);
   const [chatNoteDraft, setChatNoteDraft] = useState("");
   const [savingNote, setSavingNote] = useState(false);
+  const threadScrollRef = useRef<HTMLDivElement | null>(null);
+  const threadContentRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef<boolean>(true);
+  const lastThreadScrollTopRef = useRef<number>(0);
+  const chatListRef = useRef<HTMLDivElement | null>(null);
+  const lastScrolledChatIdRef = useRef<string>("");
+  const chatDetailSeqRef = useRef<number>(0);
 
   // Contacts state
   const [contacts, setContacts] = useState<EchoContact[]>([]);
-  const [contactQuery, setContactQuery] = useState("");
+  const [contactQuery, setContactQuery] = useState(() => route.contactQuery);
   const [contactDetail, setContactDetail] = useState<{
     contact: EchoContact;
     messages: EchoMessage[];
     total_messages: number;
+    dm_chat_id?: string;
   } | null>(null);
   const [contactNoteDraft, setContactNoteDraft] = useState("");
 
   // Messages state
   const [messages, setMessages] = useState<EchoMessage[]>([]);
-  const [messageQuery, setMessageQuery] = useState("");
+  const [messageQuery, setMessageQuery] = useState(() => route.messageQuery);
 
   // Export state
   const [exportFile, setExportFile] = useState<File | null>(null);
@@ -152,7 +589,34 @@ export default function App() {
   const [redirectExceptionsText, setRedirectExceptionsText] = useState("");
   const [savedRedirects, setSavedRedirects] = useState(false);
 
-  const [refreshing, setRefreshing] = useState(false);
+  // Open-in-WhatsApp trigger route (#/open-wa/<type>/<id>) state
+  const [openWaState, setOpenWaState] = useState<{
+    status: "queueing" | "redirecting" | "error";
+    url?: string;
+    error?: string;
+  }>({ status: "queueing" });
+
+  const selectedChatId = route.tab === "chats" ? route.chatId || chats[0]?.id || "" : "";
+
+  const navigateHash = useCallback((nextHash: string) => {
+    setMobileMenu(false);
+    setBannerError("");
+    if (typeof window !== "undefined") {
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      }
+      setRoute(parseRouteFromHash(nextHash));
+    }
+  }, []);
+
+  const replaceHash = useCallback((nextHash: string) => {
+    if (typeof window !== "undefined") {
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, "", nextHash);
+      }
+      setRoute(parseRouteFromHash(nextHash));
+    }
+  }, []);
 
   useEffect(() => {
     const unsub = api.onAuthChange(() => setSignedIn(api.isSignedIn()));
@@ -171,27 +635,45 @@ export default function App() {
       if (target) {
         window.location.assign(target);
       } else {
-        window.location.hash = "#/overview";
+        replaceHash("#/");
       }
     }
-  }, [signedIn]);
+  }, [signedIn, replaceHash]);
 
+  // Listen to browser Back/Forward & manual hash changes.
   useEffect(() => {
-    const onHash = () => {
-      if (!isSigninHash(window.location.hash)) {
-        setTab(parseTabFromHash(window.location.hash));
-      }
+    const syncFromLocation = () => {
+      if (isSigninHash(window.location.hash)) return;
+      const next = parseRouteFromHash(window.location.hash);
+      setRoute(next);
+      setMobileMenu(false);
+      setBannerError("");
     };
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    window.addEventListener("hashchange", syncFromLocation);
+    window.addEventListener("popstate", syncFromLocation);
+    return () => {
+      window.removeEventListener("hashchange", syncFromLocation);
+      window.removeEventListener("popstate", syncFromLocation);
+    };
   }, []);
 
-  const switchTab = useCallback((next: TabId) => {
-    setTab(next);
-    if (typeof window !== "undefined") {
-      window.location.hash = `#/${next}`;
+  // Keep input boxes synced when navigating via Back/Forward.
+  useEffect(() => {
+    if (route.tab === "overview") {
+      setSearchIndex(route.searchIndex);
+      setSearchQuery(route.searchQuery);
+    } else if (route.tab === "chats") {
+      if (route.chatSubView === "members") {
+        setMemberQuery(route.memberQuery);
+      } else {
+        setChatQuery(route.chatQuery);
+      }
+    } else if (route.tab === "contacts") {
+      setContactQuery(route.contactQuery);
+    } else if (route.tab === "messages") {
+      setMessageQuery(route.messageQuery);
     }
-  }, []);
+  }, [route]);
 
   const loadOverview = useCallback(async () => {
     const data = await api.read<StatsOverview>("stats.overview");
@@ -202,38 +684,79 @@ export default function App() {
     const data = await api.read<{ chats: EchoChat[] }>("chat.list", {
       query: chatQuery,
       chat_type: chatFilterType === "all" ? "" : chatFilterType,
+      archived: chatFilterType === "archived" ? "only" : chatQuery.trim() ? "all" : "active",
       limit: 120,
     });
+    setBannerError("");
     setChats(data.chats || []);
   }, [chatQuery, chatFilterType]);
 
-  const loadChatDetail = useCallback(async (id: string) => {
-    if (!id) {
-      setSelectedChat(null);
-      setChatMessages([]);
-      return;
-    }
-    setLoadingChat(true);
-    try {
-      const data = await api.read<{ chat: EchoChat; messages: EchoMessage[] }>("chat.get", {
-        id,
-        limit: 200,
-      });
-      setSelectedChat(data.chat);
-      setChatMessages(data.messages || []);
-      setChatNoteDraft(data.chat.notes || "");
-    } catch (err) {
-      setBannerError(errorMessage(err));
-    } finally {
-      setLoadingChat(false);
-    }
-  }, []);
+  const loadChatDetail = useCallback(
+    async (id: string, explicitRouteChatId: string, curFilter: ChatFilterType, msgId: string) => {
+      const seq = ++chatDetailSeqRef.current;
+      if (!id) {
+        setSelectedChat(null);
+        setSelectedChatContactId("");
+        setSelectedChatMemberCount(0);
+        setChatMessages([]);
+        return;
+      }
+      setLoadingChat(true);
+      try {
+        const data = await api.read<{
+          chat: EchoChat;
+          messages: EchoMessage[];
+          contact_id?: string;
+          member_count?: number;
+        }>("chat.get", {
+          id,
+          limit: 400,
+        });
+        if (chatDetailSeqRef.current !== seq) return;
+        setBannerError("");
+        setSelectedChat(data.chat);
+        setSelectedChatContactId(data.contact_id || "");
+        setSelectedChatMemberCount(Number(data.member_count || 0));
+        setChatMessages(data.messages || []);
+        setChatNoteDraft(data.chat.notes || "");
+
+        // When navigated to a specific chat URL (#/chats/<id>), ensure the left sidebar filter
+        // shows that chat's bucket (Archived vs All) via replaceState so Back never loops.
+        if (explicitRouteChatId && explicitRouteChatId === data.chat.id) {
+          const isArch = Boolean(data.chat.is_archived);
+          let nextFilter: ChatFilterType = curFilter;
+          if (isArch && curFilter !== "archived") {
+            nextFilter = "archived";
+          } else if (!isArch && curFilter === "archived") {
+            nextFilter = "all";
+          } else if (!isArch && curFilter === "dm" && data.chat.chat_type !== "dm") {
+            nextFilter = "all";
+          } else if (!isArch && curFilter === "group" && data.chat.chat_type !== "group") {
+            nextFilter = "all";
+          }
+          if (nextFilter !== curFilter) {
+            replaceHash(buildChatHref(data.chat.id, nextFilter, "", msgId));
+          }
+        }
+      } catch (err) {
+        if (chatDetailSeqRef.current === seq) {
+          setBannerError(errorMessage(err));
+        }
+      } finally {
+        if (chatDetailSeqRef.current === seq) {
+          setLoadingChat(false);
+        }
+      }
+    },
+    [replaceHash],
+  );
 
   const loadContacts = useCallback(async () => {
     const data = await api.read<{ contacts: EchoContact[] }>("contact.list", {
       query: contactQuery,
       limit: 120,
     });
+    setBannerError("");
     setContacts(data.contacts || []);
   }, [contactQuery]);
 
@@ -242,6 +765,7 @@ export default function App() {
       query: messageQuery,
       limit: 100,
     });
+    setBannerError("");
     setMessages(data.messages || []);
   }, [messageQuery]);
 
@@ -250,108 +774,285 @@ export default function App() {
       api.read<{ tokens: EchoTokenMeta[] }>("token.list"),
       api.read<{ mcp_redirect_exceptions: string[] }>("settings.get"),
     ]);
+    setBannerError("");
     setTokens(tokData.tokens || []);
     setRedirectExceptionsText((setData.mcp_redirect_exceptions || []).join("\n"));
   }, []);
 
-  const refreshActiveTab = useCallback(async () => {
+  const loadActiveTab = useCallback(async () => {
     if (!signedIn) return;
-    setRefreshing(true);
     setBannerError("");
     try {
       if (tab === "overview") await loadOverview();
-      else if (tab === "chats") {
-        await loadChats();
-        if (selectedChatId) await loadChatDetail(selectedChatId);
-      } else if (tab === "contacts") await loadContacts();
-      else if (tab === "messages") await loadMessages();
       else if (tab === "connect") await loadConnect();
     } catch (err) {
       setBannerError(errorMessage(err));
-    } finally {
-      setRefreshing(false);
     }
-  }, [signedIn, tab, loadOverview, loadChats, selectedChatId, loadChatDetail, loadContacts, loadMessages, loadConnect]);
+  }, [signedIn, tab, loadOverview, loadConnect]);
 
   useEffect(() => {
     if (!signedIn) return;
-    void refreshActiveTab();
-  }, [signedIn, tab, refreshActiveTab]);
+    void loadActiveTab();
+  }, [signedIn, tab, loadActiveTab]);
 
+  // Execute Overview search whenever URL search params change (also restores search on Back/Forward!).
   useEffect(() => {
-    if (!signedIn || tab !== "chats") return;
-    const t = setTimeout(() => {
-      void loadChats().catch((e) => setBannerError(errorMessage(e)));
-    }, 180);
-    return () => clearTimeout(t);
-  }, [signedIn, tab, chatQuery, chatFilterType, loadChats]);
-
-  useEffect(() => {
-    if (!signedIn || tab !== "chats") return;
-    if (selectedChatId) {
-      void loadChatDetail(selectedChatId);
-    } else if (chats.length > 0) {
-      setSelectedChatId(chats[0].id);
+    if (!signedIn || route.tab !== "overview") return;
+    const q = route.searchQuery.trim();
+    if (!q) {
+      setSearchHits(null);
+      return;
     }
-  }, [signedIn, tab, selectedChatId, chats, loadChatDetail]);
+    let cancelled = false;
+    setSearching(true);
+    setBannerError("");
+    void api
+      .search(route.searchIndex, q, 25)
+      .then((res) => {
+        if (!cancelled) setSearchHits(res.hits || []);
+      })
+      .catch((err) => {
+        if (!cancelled) setBannerError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setSearching(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn, route.tab, route.searchIndex, route.searchQuery]);
+
+  // Resolve deep links to #/messages/<id> straight into #/chats/<chatId>?msg=<id> via replaceState.
+  useEffect(() => {
+    if (!signedIn || route.tab !== "messages" || !route.messageId) return;
+    let cancelled = false;
+    void api
+      .read<{ message: EchoMessage }>("message.get", { id: route.messageId })
+      .then((res) => {
+        if (!cancelled && res.message?.chat_id) {
+          replaceHash(buildChatHref(res.message.chat_id, "all", "", res.message.id));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setBannerError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn, route.tab, route.messageId, replaceHash]);
+
+  // Execute #/open-wa/<resourceType>/<resourceId>: enqueue priority mirror refresh in Echo backend,
+  // then immediately redirect to WhatsApp Web so the Chrome extension auto-pulls fresh data on boot.
+  useEffect(() => {
+    if (!signedIn || route.tab !== "open-wa") return;
+    if (!route.openWaType || !route.openWaId) {
+      setOpenWaState({ status: "error", error: "Missing resource type or ID in WhatsApp refresh link." });
+      return;
+    }
+    let cancelled = false;
+    setOpenWaState({ status: "queueing" });
+    void api
+      .queueRefresh(route.openWaType, route.openWaId)
+      .then((res) => {
+        if (cancelled) return;
+        const targetUrl = res.whatsapp_url || "https://web.whatsapp.com/";
+        setOpenWaState({ status: "redirecting", url: targetUrl });
+        window.location.replace(targetUrl);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setOpenWaState({ status: "error", error: errorMessage(err) });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn, route.tab, route.openWaType, route.openWaId]);
+
+  // Load or close Contact Detail modal strictly from #/contacts/<id> URL so Back/Forward always works.
+  useEffect(() => {
+    if (!signedIn || route.tab !== "contacts" || !route.contactId) {
+      setContactDetail(null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .read<{
+        contact: EchoContact;
+        messages: EchoMessage[];
+        total_messages: number;
+        dm_chat_id?: string;
+      }>("contact.get", { id: route.contactId, limit: 50 })
+      .then((data) => {
+        if (!cancelled) {
+          setContactDetail(data);
+          setContactNoteDraft(data.contact.notes || "");
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setBannerError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedIn, route.tab, route.contactId]);
+
+  useEffect(() => {
+    if (!signedIn || tab !== "chats" || route.chatSubView !== "thread") return;
+    const t = setTimeout(() => {
+      if (chatQuery !== route.chatQuery) {
+        replaceHash(buildChatHref(route.chatId, route.chatFilter, chatQuery, route.messageId));
+      }
+      void loadChats().catch((e) => setBannerError(errorMessage(e)));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [signedIn, tab, route.chatSubView, chatQuery, chatFilterType, route.chatId, route.chatFilter, route.chatQuery, route.messageId, replaceHash, loadChats]);
+
+  // Load dedicated Group Members directory (#/chats/<id>/members).
+  useEffect(() => {
+    if (!signedIn || tab !== "chats" || route.chatSubView !== "members" || !route.chatId) {
+      return;
+    }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      if (memberQuery !== route.memberQuery) {
+        replaceHash(buildChatMembersHref(route.chatId, route.memberRole, memberQuery));
+      }
+      setLoadingMembers(true);
+      void api
+        .read<ChatMembersResponse>("chat.members", {
+          id: route.chatId,
+          query: memberQuery,
+          role: route.memberRole,
+        })
+        .then((data) => {
+          if (!cancelled) {
+            setChatMembersData(data);
+            setSelectedChat(data.chat);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) setBannerError(errorMessage(err));
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingMembers(false);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [signedIn, tab, route.chatSubView, route.chatId, route.memberRole, route.memberQuery, memberQuery, replaceHash]);
+
+  useEffect(() => {
+    setShowChatInfo(false);
+    if (!signedIn || tab !== "chats" || route.chatSubView !== "thread") return;
+    if (selectedChatId) {
+      void loadChatDetail(selectedChatId, route.chatId, route.chatFilter, route.messageId);
+    } else {
+      setSelectedChat(null);
+      setSelectedChatContactId("");
+      setSelectedChatMemberCount(0);
+      setChatMessages([]);
+    }
+  }, [signedIn, tab, route.chatSubView, selectedChatId, route.chatId, route.chatFilter, route.messageId, loadChatDetail]);
+
+  // Scroll the active chat row into view in the left sidebar whenever the selected chat changes.
+  useEffect(() => {
+    if (tab !== "chats" || !route.chatId) return;
+    if (lastScrolledChatIdRef.current === `${route.chatId}:${route.chatFilter}`) return;
+    if (!chats.some((c) => c.id === route.chatId)) return;
+    const listEl = chatListRef.current;
+    if (!listEl) return;
+    const rowEl = listEl.querySelector<HTMLElement>(`[data-chat-id="${CSS.escape(route.chatId)}"]`);
+    if (rowEl) {
+      rowEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      lastScrolledChatIdRef.current = `${route.chatId}:${route.chatFilter}`;
+    }
+  }, [tab, route.chatId, route.chatFilter, chats]);
+
+  const pinThreadToBottom = useCallback(() => {
+    const el = threadScrollRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastThreadScrollTopRef.current = el.scrollTop;
+  }, []);
+
+  const scrollToHighlightedMessage = useCallback(() => {
+    if (!highlightedMessageId || !threadScrollRef.current) return false;
+    const targetEl = threadScrollRef.current.querySelector<HTMLElement>(
+      `[data-msg-id="${CSS.escape(highlightedMessageId)}"]`,
+    );
+    if (!targetEl) return false;
+    targetEl.scrollIntoView({ block: "center", behavior: "smooth" });
+    return true;
+  }, [highlightedMessageId]);
+
+  // Scroll message thread either to a deep-linked ?msg=<id> (centered + animated highlight)
+  // or strictly to the newest (bottom) message, staying pinned while photo thumbnails decode.
+  useLayoutEffect(() => {
+    stickToBottomRef.current = !highlightedMessageId;
+    if (loadingChat || !threadScrollRef.current || chatMessages.length === 0) return;
+    if (highlightedMessageId) {
+      scrollToHighlightedMessage();
+      const raf = window.requestAnimationFrame(() => scrollToHighlightedMessage());
+      const t = window.setTimeout(() => scrollToHighlightedMessage(), 220);
+      return () => {
+        window.cancelAnimationFrame(raf);
+        window.clearTimeout(t);
+      };
+    }
+    pinThreadToBottom();
+    const raf = window.requestAnimationFrame(() => pinThreadToBottom());
+    return () => window.cancelAnimationFrame(raf);
+  }, [selectedChatId, highlightedMessageId, loadingChat, chatMessages, pinThreadToBottom, scrollToHighlightedMessage]);
+
+  // Keep pinned to the newest message (or centered on ?msg=<id>) if media thumbnails grow height after opening.
+  useEffect(() => {
+    const contentEl = threadContentRef.current;
+    if (!contentEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (highlightedMessageId) {
+        scrollToHighlightedMessage();
+      } else if (stickToBottomRef.current) {
+        pinThreadToBottom();
+      }
+    });
+    ro.observe(contentEl);
+    return () => ro.disconnect();
+  }, [selectedChatId, highlightedMessageId, loadingChat, pinThreadToBottom, scrollToHighlightedMessage]);
 
   useEffect(() => {
     if (!signedIn || tab !== "contacts") return;
     const t = setTimeout(() => {
+      if (contactQuery !== route.contactQuery) {
+        replaceHash(buildContactsHref(route.contactId, contactQuery));
+      }
       void loadContacts().catch((e) => setBannerError(errorMessage(e)));
-    }, 180);
+    }, 200);
     return () => clearTimeout(t);
-  }, [signedIn, tab, contactQuery, loadContacts]);
+  }, [signedIn, tab, contactQuery, route.contactId, route.contactQuery, replaceHash, loadContacts]);
 
   useEffect(() => {
-    if (!signedIn || tab !== "messages") return;
+    if (!signedIn || tab !== "messages" || route.messageId) return;
     const t = setTimeout(() => {
+      if (messageQuery !== route.messageQuery) {
+        replaceHash(buildMessagesHref("", messageQuery));
+      }
       void loadMessages().catch((e) => setBannerError(errorMessage(e)));
-    }, 180);
+    }, 200);
     return () => clearTimeout(t);
-  }, [signedIn, tab, messageQuery, loadMessages]);
+  }, [signedIn, tab, messageQuery, route.messageId, route.messageQuery, replaceHash, loadMessages]);
 
   const origin = useMemo(
     () => (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8110"),
     [],
   );
 
-  const onSearchSubmit = async (e: FormEvent) => {
+  const onSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
     const q = searchQuery.trim();
-    if (!q) {
-      setSearchHits(null);
-      return;
-    }
-    setSearching(true);
-    setBannerError("");
-    try {
-      const res = await api.search(searchIndex, q, 25);
-      setSearchHits(res.hits || []);
-    } catch (err) {
-      setBannerError(errorMessage(err));
-    } finally {
-      setSearching(false);
-    }
-  };
-
-  const openChatById = (id: string) => {
-    setSelectedChatId(id);
-    switchTab("chats");
-  };
-
-  const openContactById = async (id: string) => {
-    try {
-      const data = await api.read<{
-        contact: EchoContact;
-        messages: EchoMessage[];
-        total_messages: number;
-      }>("contact.get", { id, limit: 50 });
-      setContactDetail(data);
-      setContactNoteDraft(data.contact.notes || "");
-    } catch (err) {
-      setBannerError(errorMessage(err));
-    }
+    navigateHash(buildOverviewHref(searchIndex, q));
   };
 
   const saveChatNote = async (e: FormEvent) => {
@@ -467,125 +1168,210 @@ export default function App() {
     return (
       <SignIn
         onHashRestored={(h) => {
-          if (!isSigninHash(h)) setTab(parseTabFromHash(h));
+          if (!isSigninHash(h)) setRoute(parseRouteFromHash(h));
         }}
       />
     );
   }
 
-  const navItems: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
-    { id: "overview", label: "Overview", icon: LayoutDashboard },
+  const navItems: { id: TabId; label: string; icon: typeof Activity }[] = [
+    { id: "overview", label: "Overview", icon: Activity },
     { id: "chats", label: "Chats", icon: MessagesSquare },
     { id: "contacts", label: "Contacts", icon: Users },
     { id: "messages", label: "Messages", icon: MessageSquare },
     { id: "export", label: "Chat Export", icon: Upload },
-    { id: "connect", label: "Chrome & MCP", icon: KeyRound },
+    { id: "connect", label: "Chrome & MCP", icon: Chrome },
   ];
 
-  return (
-    <div className="min-h-dvh flex flex-col bg-[var(--pc-bg)] text-[var(--pc-text)]">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-[var(--pc-border)] bg-[var(--pc-surface)]">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-4 min-w-0">
-            <a
-              href="#/overview"
-              onClick={(e) => {
-                e.preventDefault();
-                switchTab("overview");
-              }}
-              className="no-underline shrink-0"
-            >
-              <Brand />
-            </a>
+  const currentLabel =
+    tab === "open-wa"
+      ? "Open in WhatsApp"
+      : navItems.find((n) => n.id === tab)?.label || "Overview";
 
-            <nav className="hidden md:flex items-center gap-1" aria-label="Primary">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = tab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => switchTab(item.id)}
-                    className={`pc-btn pc-btn--sm ${
-                      active ? "bg-[var(--pc-accent-soft)] text-[var(--pc-accent)]" : "pc-btn--ghost"
-                    }`}
+  const sidebarContent = (isDrawer: boolean) => (
+    <div className="flex flex-col h-full">
+      <div className="px-4 py-3.5 flex items-center justify-between gap-2 border-b border-[var(--pc-border)]">
+        <Brand href="#/" />
+        {isDrawer && (
+          <button
+            type="button"
+            className="pc-btn pc-btn--ghost pc-btn--icon"
+            aria-label="Close navigation"
+            onClick={() => setMobileMenu(false)}
+          >
+            <X size={16} />
+          </button>
+        )}
+      </div>
+
+      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-0.5" aria-label="Primary navigation">
+        {navItems.map(({ id, label, icon: Icon }) => {
+          const active = tab === id;
+          return (
+            <a
+              key={id}
+              href={buildTabHref(id)}
+              aria-current={active ? "page" : undefined}
+              onClick={() => setMobileMenu(false)}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition-colors no-underline ${
+                active
+                  ? "bg-[var(--pc-accent-soft)] text-[var(--pc-accent)] font-semibold"
+                  : "text-[var(--pc-text-muted)] hover:bg-[var(--pc-surface-subtle)] hover:text-[var(--pc-text)] font-medium"
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span className="truncate">{label}</span>
+            </a>
+          );
+        })}
+      </nav>
+
+      <div className="px-3 py-2.5 border-t border-[var(--pc-border)] flex items-center justify-between gap-1">
+        <button
+          type="button"
+          className="pc-btn pc-btn--ghost pc-btn--sm text-xs min-w-0 truncate"
+          title="Download sanitized portable backup ZIP"
+          onClick={() =>
+            void api.downloadPortableBackup().catch((err) => setBannerError(errorMessage(err)))
+          }
+        >
+          <Download size={14} />
+          <span className="truncate">Backup</span>
+        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            className="pc-btn pc-btn--ghost pc-btn--icon"
+            aria-label="Toggle color theme"
+            title="Toggle color theme"
+            onClick={() => setScheme(scheme === "light" ? "dark" : "light")}
+          >
+            {scheme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+          </button>
+          <button
+            type="button"
+            className="pc-btn pc-btn--ghost pc-btn--icon"
+            aria-label="Sign out"
+            title="Sign out"
+            onClick={() => api.signOut()}
+          >
+            <LogOut size={15} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-dvh flex bg-[var(--pc-bg)] text-[var(--pc-text)]">
+      {/* Desktop sticky sidebar */}
+      <aside
+        hidden={navCollapsed}
+        className="hidden md:block shrink-0 w-[252px] border-r border-[var(--pc-border)] bg-[var(--pc-surface)] sticky top-0 h-dvh"
+      >
+        {sidebarContent(false)}
+      </aside>
+
+      {/* Mobile slide-over drawer */}
+      {mobileMenu && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <div
+            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+            onClick={() => setMobileMenu(false)}
+            aria-hidden="true"
+          />
+          <aside className="relative z-10 w-[min(280px,85vw)] bg-[var(--pc-surface)] h-full shadow-2xl border-r border-[var(--pc-border)]">
+            {sidebarContent(true)}
+          </aside>
+        </div>
+      )}
+
+      {/* Main area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 px-4 md:px-6 py-3 border-b border-[var(--pc-border)] bg-[var(--pc-surface)]/95 backdrop-blur-sm">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              className="md:hidden pc-btn pc-btn--ghost pc-btn--icon"
+              aria-label="Open navigation"
+              onClick={() => setMobileMenu(true)}
+            >
+              <Menu size={18} />
+            </button>
+            <button
+              type="button"
+              className="hidden md:inline-flex pc-btn pc-btn--ghost pc-btn--icon"
+              aria-label={navCollapsed ? "Show sidebar" : "Hide sidebar"}
+              title={navCollapsed ? "Show sidebar" : "Hide sidebar"}
+              onClick={() => setNavCollapsed((v) => !v)}
+            >
+              <PanelLeft size={16} />
+            </button>
+            <nav
+              aria-label="Breadcrumb"
+              className="flex items-center gap-1.5 text-sm text-[var(--pc-text-muted)] min-w-0"
+            >
+              <a
+                href="#/"
+                className="hidden sm:inline shrink-0 text-[var(--pc-text-muted)] hover:text-[var(--pc-text)] no-underline"
+              >
+                Echo
+              </a>
+              <span className="hidden sm:inline opacity-45" aria-hidden="true">
+                /
+              </span>
+              {(tab === "chats" && selectedChat) || (tab === "contacts" && contactDetail) ? (
+                <>
+                  <a
+                    href={buildTabHref(tab)}
+                    className="shrink-0 text-[var(--pc-text-muted)] hover:text-[var(--pc-text)] no-underline"
                   >
-                    <Icon size={14} />
-                    {item.label}
-                  </button>
-                );
-              })}
+                    {currentLabel}
+                  </a>
+                  <span className="opacity-45" aria-hidden="true">
+                    /
+                  </span>
+                  {tab === "chats" && route.chatSubView === "members" && selectedChat ? (
+                    <>
+                      <a
+                        href={buildChatHref(selectedChat.id)}
+                        className="truncate text-[var(--pc-text-muted)] hover:text-[var(--pc-text)] no-underline"
+                      >
+                        {selectedChat.title || "Chat"}
+                      </a>
+                      <span className="opacity-45" aria-hidden="true">
+                        /
+                      </span>
+                      <strong className="font-semibold text-[var(--pc-text)] shrink-0">Members</strong>
+                    </>
+                  ) : (
+                    <strong className="font-semibold text-[var(--pc-text)] truncate">
+                      {tab === "chats"
+                        ? selectedChat?.title || "Chat"
+                        : contactDetail?.contact.full_name ||
+                          contactDetail?.contact.push_name ||
+                          contactDetail?.contact.phone ||
+                          "Contact"}
+                    </strong>
+                  )}
+                </>
+              ) : (
+                <strong className="font-semibold text-[var(--pc-text)] truncate">{currentLabel}</strong>
+              )}
             </nav>
           </div>
+        </header>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              className="pc-btn pc-btn--ghost pc-btn--icon"
-              title="Refresh"
-              aria-label="Refresh"
-              onClick={() => void refreshActiveTab()}
-              disabled={refreshing}
-            >
-              <RefreshCw size={15} className={refreshing ? "animate-spin" : ""} />
-            </button>
-            <button
-              type="button"
-              className="pc-btn pc-btn--ghost pc-btn--icon"
-              title="Download sanitized portable backup ZIP"
-              aria-label="Download backup"
-              onClick={() =>
-                void api.downloadPortableBackup().catch((err) => setBannerError(errorMessage(err)))
-              }
-            >
-              <Download size={15} />
-            </button>
-            <button
-              type="button"
-              className="pc-btn pc-btn--ghost pc-btn--icon"
-              title="Toggle color theme"
-              aria-label="Toggle color theme"
-              onClick={() => setScheme(scheme === "light" ? "dark" : "light")}
-            >
-              {scheme === "light" ? <Moon size={15} /> : <Sun size={15} />}
-            </button>
-            <button
-              type="button"
-              className="pc-btn pc-btn--ghost pc-btn--icon"
-              title="Sign out"
-              aria-label="Sign out"
-              onClick={() => api.signOut()}
-            >
-              <LogOut size={15} />
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile nav */}
-        <div className="md:hidden border-t border-[var(--pc-border)] px-3 py-2 flex items-center gap-1 overflow-x-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => switchTab(item.id)}
-                className={`pc-btn pc-btn--sm ${
-                  active ? "bg-[var(--pc-accent-soft)] text-[var(--pc-accent)]" : "pc-btn--ghost"
-                }`}
-              >
-                <Icon size={13} />
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
-      </header>
-
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 space-y-6">
+        <main
+          className={`flex-1 min-w-0 ${
+            tab === "chats" && route.chatSubView === "thread" ? "p-3 md:p-5" : "p-4 md:p-8"
+          }`}
+        >
+          <div
+            className={`${
+              tab === "chats" && route.chatSubView === "thread" ? "max-w-[1440px]" : "max-w-5xl"
+            } mx-auto space-y-6`}
+          >
         {bannerError && (
           <div
             role="alert"
@@ -603,42 +1389,108 @@ export default function App() {
           </div>
         )}
 
+        {/* OPEN IN WHATSAPP TRIGGER ROUTE (#/open-wa/<type>/<id>) */}
+        {tab === "open-wa" && (
+          <div className="pc-card p-8 max-w-lg mx-auto text-center space-y-4">
+            {openWaState.status === "error" ? (
+              <>
+                <h1 className="text-base font-semibold m-0 text-[var(--pc-danger)]">
+                  Could not queue WhatsApp refresh
+                </h1>
+                <p className="text-sm text-[var(--pc-text-muted)] m-0">{openWaState.error}</p>
+                <div className="flex items-center justify-center gap-2 pt-2">
+                  <a href="#/" className="pc-btn pc-btn--secondary pc-btn--sm no-underline">
+                    Back to Echo
+                  </a>
+                  <a
+                    href="https://web.whatsapp.com/"
+                    className="pc-btn pc-btn--primary pc-btn--sm no-underline"
+                  >
+                    <ExternalLink size={14} />
+                    Open WhatsApp Web anyway
+                  </a>
+                </div>
+              </>
+            ) : (
+              <>
+                <h1 className="text-base font-semibold m-0">
+                  {openWaState.status === "redirecting"
+                    ? "Opening WhatsApp Web…"
+                    : "Queueing mirror refresh…"}
+                </h1>
+                <p className="text-sm text-[var(--pc-text-muted)] m-0">
+                  Echo queued a priority refresh job in the backlog. As soon as WhatsApp Web loads,
+                  the Chrome extension will automatically pull fresh messages, media previews, and
+                  chat details.
+                </p>
+                {openWaState.url && (
+                  <div className="pt-2">
+                    <a
+                      href={openWaState.url}
+                      className="pc-btn pc-btn--primary pc-btn--sm no-underline"
+                    >
+                      <ExternalLink size={14} />
+                      Continue to WhatsApp Web
+                    </a>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         {/* OVERVIEW TAB */}
         {tab === "overview" && (
           <div className="space-y-6">
             <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="pc-card p-4 space-y-1">
+              <a
+                href="#/messages"
+                className="pc-card p-4 space-y-1 no-underline text-inherit hover:border-[var(--pc-accent)] transition-colors block"
+              >
                 <p className="text-xs font-medium text-[var(--pc-text-muted)] m-0">Messages</p>
-                <p className="text-2xl font-semibold tracking-tight m-0">
+                <p className="text-2xl font-semibold tracking-tight m-0 text-[var(--pc-text)]">
                   {stats ? stats.messages.toLocaleString() : "—"}
                 </p>
                 <p className="text-xs text-[var(--pc-text-muted)] m-0">Deduplicated WhatsApp history</p>
-              </div>
-              <div className="pc-card p-4 space-y-1">
+              </a>
+              <a
+                href="#/chats"
+                className="pc-card p-4 space-y-1 no-underline text-inherit hover:border-[var(--pc-accent)] transition-colors block"
+              >
                 <p className="text-xs font-medium text-[var(--pc-text-muted)] m-0">Chats</p>
-                <p className="text-2xl font-semibold tracking-tight m-0">
+                <p className="text-2xl font-semibold tracking-tight m-0 text-[var(--pc-text)]">
                   {stats ? stats.chats.toLocaleString() : "—"}
                 </p>
                 <p className="text-xs text-[var(--pc-text-muted)] m-0">
-                  {stats ? `${stats.dm_chats} direct · ${stats.group_chats} groups` : "—"}
+                  {stats
+                    ? `${stats.dm_chats} direct · ${stats.group_chats} groups${
+                        stats.archived_chats ? ` · ${stats.archived_chats} archived` : ""
+                      }`
+                    : "—"}
                 </p>
-              </div>
-              <div className="pc-card p-4 space-y-1">
+              </a>
+              <a
+                href="#/contacts"
+                className="pc-card p-4 space-y-1 no-underline text-inherit hover:border-[var(--pc-accent)] transition-colors block"
+              >
                 <p className="text-xs font-medium text-[var(--pc-text-muted)] m-0">Contacts</p>
-                <p className="text-2xl font-semibold tracking-tight m-0">
+                <p className="text-2xl font-semibold tracking-tight m-0 text-[var(--pc-text)]">
                   {stats ? stats.contacts.toLocaleString() : "—"}
                 </p>
                 <p className="text-xs text-[var(--pc-text-muted)] m-0">People &amp; phone records</p>
-              </div>
-              <div className="pc-card p-4 space-y-1">
+              </a>
+              <a
+                href="#/connect"
+                className="pc-card p-4 space-y-1 no-underline text-inherit hover:border-[var(--pc-accent)] transition-colors block"
+              >
                 <p className="text-xs font-medium text-[var(--pc-text-muted)] m-0">Ingest Tokens</p>
-                <p className="text-2xl font-semibold tracking-tight m-0">
+                <p className="text-2xl font-semibold tracking-tight m-0 text-[var(--pc-text)]">
                   {stats ? stats.active_tokens.toLocaleString() : "—"}
                 </p>
                 <p className="text-xs text-[var(--pc-text-muted)] m-0">
                   {stats ? `${stats.ingest_runs} capture batches` : "—"}
                 </p>
-              </div>
+              </a>
             </section>
 
             {/* FTS5 Full-Text Search */}
@@ -652,19 +1504,15 @@ export default function App() {
                 </div>
                 <div className="pc-seg" role="tablist" aria-label="Search index">
                   {(["messages", "chats", "contacts"] as const).map((idx) => (
-                    <button
+                    <a
                       key={idx}
-                      type="button"
+                      href={buildOverviewHref(idx, searchQuery.trim())}
                       role="tab"
                       aria-selected={searchIndex === idx}
-                      className="pc-seg-item capitalize"
-                      onClick={() => {
-                        setSearchIndex(idx);
-                        setSearchHits(null);
-                      }}
+                      className="pc-seg-item capitalize no-underline"
                     >
                       {idx}
-                    </button>
+                    </a>
                   ))}
                 </div>
               </div>
@@ -709,24 +1557,49 @@ export default function App() {
                               id: {hit.id}
                             </p>
                           </div>
-                          {searchIndex === "chats" && (
-                            <button
-                              type="button"
-                              className="pc-btn pc-btn--secondary pc-btn--sm"
-                              onClick={() => openChatById(hit.id)}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {searchIndex === "chats" && (
+                              <a
+                                href={buildChatHref(hit.id)}
+                                className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                              >
+                                Open chat
+                              </a>
+                            )}
+                            {searchIndex === "contacts" && (
+                              <a
+                                href={buildContactsHref(hit.id)}
+                                className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                              >
+                                View contact
+                              </a>
+                            )}
+                            {searchIndex === "messages" && (
+                              <a
+                                href={buildMessagesHref(hit.id)}
+                                className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                              >
+                                Open message
+                              </a>
+                            )}
+                            <a
+                              href={buildOpenWaHref(
+                                searchIndex === "chats"
+                                  ? "chat"
+                                  : searchIndex === "contacts"
+                                    ? "contact"
+                                    : "message",
+                                hit.id,
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="pc-btn pc-btn--ghost pc-btn--sm no-underline"
+                              title="Open in WhatsApp Web and queue an automatic mirror refresh"
                             >
-                              Open chat
-                            </button>
-                          )}
-                          {searchIndex === "contacts" && (
-                            <button
-                              type="button"
-                              className="pc-btn pc-btn--secondary pc-btn--sm"
-                              onClick={() => void openContactById(hit.id)}
-                            >
-                              View contact
-                            </button>
-                          )}
+                              <ExternalLink size={13} />
+                              <span className="hidden sm:inline">WhatsApp</span>
+                            </a>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -739,13 +1612,12 @@ export default function App() {
             <section className="pc-card p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-base font-semibold m-0">Recent Capture Batches</h2>
-                <button
-                  type="button"
-                  className="pc-btn pc-btn--secondary pc-btn--sm"
-                  onClick={() => switchTab("connect")}
+                <a
+                  href="#/connect"
+                  className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
                 >
                   Configure Chrome Extension
-                </button>
+                </a>
               </div>
               {!stats || stats.recent_runs.length === 0 ? (
                 <p className="text-sm text-[var(--pc-text-muted)] m-0 py-4">
@@ -795,12 +1667,268 @@ export default function App() {
           </div>
         )}
 
-        {/* CHATS TAB (Split Master-Detail) */}
-        {tab === "chats" && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* GROUP MEMBERS DIRECTORY PAGE (#/chats/<id>/members) */}
+        {tab === "chats" && route.chatSubView === "members" && (
+          <div className="space-y-5">
+            <div className="pc-card p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <ChatAvatar
+                    name={chatMembersData?.chat.title || selectedChat?.title || "?"}
+                    src={chatMembersData?.chat.avatar_data || selectedChat?.avatar_data}
+                    size={52}
+                  />
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h1 className="text-lg font-semibold m-0 truncate text-[var(--pc-text)]">
+                        {chatMembersData?.chat.title || selectedChat?.title || "Group Members"}
+                      </h1>
+                      <span className="pc-chip pc-chip--accent">Group</span>
+                      {chatMembersData?.chat.is_archived && (
+                        <span className="pc-chip pc-chip--neutral">Archived</span>
+                      )}
+                    </div>
+                    {chatMembersData?.chat.description && (
+                      <p className="text-xs text-[var(--pc-text-muted)] m-0 max-w-2xl whitespace-pre-wrap">
+                        {chatMembersData.chat.description}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="pc-chip pc-chip--neutral tabular-nums">
+                        {chatMembersData?.total_members ?? 0} members
+                      </span>
+                      {(chatMembersData?.admin_count ?? 0) > 0 && (
+                        <span className="pc-chip pc-chip--accent tabular-nums">
+                          {chatMembersData?.admin_count} admin{chatMembersData?.admin_count === 1 ? "" : "s"}
+                        </span>
+                      )}
+                      <span className="pc-chip pc-chip--info tabular-nums">
+                        {chatMembersData?.active_speakers_count ?? 0} spoke in group
+                      </span>
+                      {(chatMembersData?.dm_linked_count ?? 0) > 0 && (
+                        <span className="pc-chip pc-chip--neutral tabular-nums">
+                          {chatMembersData?.dm_linked_count} with 1:1 chat
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={buildOpenWaHref("members", route.chatId)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="pc-btn pc-btn--primary pc-btn--sm no-underline"
+                    title="Open group in WhatsApp Web and queue an automatic members & chat refresh"
+                  >
+                    <ExternalLink size={14} />
+                    Open in WhatsApp
+                  </a>
+                  <a
+                    href={buildChatHref(route.chatId)}
+                    className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                  >
+                    <ArrowLeft size={14} />
+                    Back to chat
+                  </a>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--pc-border)]">
+                <div className="relative flex-1 min-w-[220px] max-w-md">
+                  <Search
+                    size={14}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--pc-text-muted)] pointer-events-none"
+                  />
+                  <input
+                    type="search"
+                    value={memberQuery}
+                    onChange={(e) => setMemberQuery(e.target.value)}
+                    placeholder="Filter members by name, ~handle, phone, bio…"
+                    className="pc-input !pl-8"
+                  />
+                </div>
+                <div className="pc-seg" role="tablist" aria-label="Filter group members">
+                  {(
+                    [
+                      ["all", "All"],
+                      ["admin", "Admins"],
+                      ["active", "Spoke"],
+                      ["dm", "With DM"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <a
+                      key={val}
+                      href={buildChatMembersHref(route.chatId, val, memberQuery)}
+                      role="tab"
+                      aria-selected={route.memberRole === val}
+                      className="pc-seg-item no-underline"
+                    >
+                      {label}
+                    </a>
+                  ))}
+                </div>
+              </div>
+
+              {chatMembersData && chatMembersData.drawer_enriched_count === 0 && (
+                <div className="rounded-lg bg-[var(--pc-surface-subtle)] border border-[var(--pc-border)] px-3.5 py-2.5 text-xs text-[var(--pc-text-muted)]">
+                  Showing participants captured from chat header &amp; messages. Open this group&apos;s{" "}
+                  <strong>Group Info</strong> panel on WhatsApp Web (or run Autopilot with{" "}
+                  <strong>Groups</strong> enabled) to also scrape member avatars, phone numbers, bios,
+                  and admin roles.
+                </div>
+              )}
+            </div>
+
+            {loadingMembers && !chatMembersData ? (
+              <div className="pc-card p-8 text-center text-sm text-[var(--pc-text-muted)]">
+                Loading group members…
+              </div>
+            ) : !chatMembersData || chatMembersData.members.length === 0 ? (
+              <div className="pc-card p-8 text-center text-sm text-[var(--pc-text-muted)]">
+                No members match this filter.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {chatMembersData.members.map((mb) => {
+                  const primaryName =
+                    mb.display_name || mb.push_name || mb.phone || mb.jid || "Unknown member";
+                  const showPushName =
+                    Boolean(mb.push_name) &&
+                    mb.push_name.toLowerCase() !== primaryName.toLowerCase();
+                  const showPhone =
+                    Boolean(mb.phone) && mb.phone !== primaryName;
+                  return (
+                    <article
+                      key={mb.id}
+                      className="pc-card p-4 flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <ChatAvatar name={primaryName} src={mb.avatar_data} size={46} />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {mb.contact_id ? (
+                                  <a
+                                    href={buildContactsHref(mb.contact_id)}
+                                    className="text-sm font-semibold text-[var(--pc-text)] no-underline hover:underline truncate"
+                                  >
+                                    {primaryName}
+                                  </a>
+                                ) : (
+                                  <span className="text-sm font-semibold text-[var(--pc-text)] truncate">
+                                    {primaryName}
+                                  </span>
+                                )}
+                                {mb.role === "admin" && (
+                                  <span className="pc-chip pc-chip--accent !text-[10px]">Admin</span>
+                                )}
+                                {mb.is_self && (
+                                  <span className="pc-chip pc-chip--neutral !text-[10px]">You</span>
+                                )}
+                                {mb.notes && (
+                                  <span className="pc-chip pc-chip--warn !text-[10px]" title="Private note">
+                                    <StickyNote size={9} /> Note
+                                  </span>
+                                )}
+                              </div>
+                              {showPushName && (
+                                <p className="text-xs text-[var(--pc-text-muted)] m-0 truncate">
+                                  ~{mb.push_name}
+                                </p>
+                              )}
+                              {showPhone && (
+                                <p className="text-xs font-mono text-[var(--pc-text-muted)] m-0 truncate">
+                                  {mb.phone}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <span
+                            className={`inline-flex items-center justify-center rounded-md px-1.5 py-0.5 text-[10px] font-medium tabular-nums shrink-0 ${
+                              mb.messages_in_chat > 0
+                                ? "bg-[var(--pc-surface-subtle)] border border-[var(--pc-border)] text-[var(--pc-text-muted)]"
+                                : "text-[var(--pc-text-muted)]/60"
+                            }`}
+                          >
+                            {mb.messages_in_chat} {mb.messages_in_chat === 1 ? "msg" : "msgs"}
+                          </span>
+                        </div>
+
+                        {mb.about && (
+                          <p className="text-xs text-[var(--pc-text-muted)] m-0 line-clamp-2">
+                            {mb.about}
+                          </p>
+                        )}
+                        {mb.notes && (
+                          <p className="text-xs bg-[var(--pc-warn-soft)] text-[var(--pc-warn)] rounded-md px-2 py-1 m-0 line-clamp-2">
+                            <strong>Note:</strong> {mb.notes}
+                          </p>
+                        )}
+                        {mb.jid && (
+                          <p className="text-[11px] font-mono text-[var(--pc-text-muted)] m-0 truncate">
+                            {mb.jid}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--pc-border)] text-[11px] text-[var(--pc-text-muted)]">
+                        <span>
+                          {mb.last_message_in_chat_at
+                            ? `Last spoke ${formatShortTime(mb.last_message_in_chat_at)}`
+                            : mb.last_seen_at
+                              ? `Seen ${formatShortTime(mb.last_seen_at)}`
+                              : "Captured from group"}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {mb.contact_id && (
+                            <a
+                              href={buildContactsHref(mb.contact_id)}
+                              className="pc-btn pc-btn--secondary pc-btn--sm !py-0.5 !px-2 !text-[11px] no-underline"
+                            >
+                              Contact
+                            </a>
+                          )}
+                          {mb.dm_chat_id && (
+                            <a
+                              href={buildChatHref(mb.dm_chat_id)}
+                              className="pc-btn pc-btn--secondary pc-btn--sm !py-0.5 !px-2 !text-[11px] no-underline"
+                            >
+                              Direct chat
+                            </a>
+                          )}
+                          <a
+                            href={
+                              mb.refresh_path ||
+                              (mb.contact_id
+                                ? buildOpenWaHref("contact", mb.contact_id)
+                                : buildOpenWaHref("members", route.chatId))
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="pc-btn pc-btn--secondary pc-btn--sm !py-0.5 !px-2 !text-[11px] no-underline"
+                            title="Open in WhatsApp Web and queue an automatic mirror refresh"
+                          >
+                            <ExternalLink size={11} />
+                            WhatsApp
+                          </a>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* CHATS TAB (Unified WhatsApp-style Split Master-Detail) */}
+        {tab === "chats" && route.chatSubView === "thread" && (
+          <div className="pc-card overflow-hidden flex flex-col lg:flex-row h-[calc(100dvh-6.25rem)] min-h-[520px]">
             {/* Master List */}
-            <aside className="lg:col-span-4 pc-card overflow-hidden flex flex-col max-h-[calc(100dvh-10rem)]">
-              <div className="p-3 border-b border-[var(--pc-border)] space-y-2.5">
+            <aside className="w-full lg:w-[340px] xl:w-[360px] shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--pc-border)] flex flex-col max-h-[38dvh] lg:max-h-none bg-[var(--pc-surface)]">
+              <div className="p-3 border-b border-[var(--pc-border)] space-y-2.5 shrink-0">
                 <div className="relative">
                   <Search
                     size={14}
@@ -820,23 +1948,23 @@ export default function App() {
                       ["all", "All"],
                       ["dm", "Direct"],
                       ["group", "Groups"],
+                      ["archived", "Archived"],
                     ] as const
                   ).map(([val, label]) => (
-                    <button
+                    <a
                       key={val}
-                      type="button"
+                      href={buildChatHref("", val, chatQuery)}
                       role="tab"
                       aria-selected={chatFilterType === val}
-                      onClick={() => setChatFilterType(val)}
-                      className="pc-seg-item flex-1"
+                      className="pc-seg-item flex-1 no-underline text-center"
                     >
                       {label}
-                    </button>
+                    </a>
                   ))}
                 </div>
               </div>
 
-              <div className="overflow-y-auto divide-y divide-[var(--pc-border)]">
+              <div ref={chatListRef} className="flex-1 overflow-y-auto divide-y divide-[var(--pc-border)]">
                 {chats.length === 0 ? (
                   <p className="p-5 text-sm text-[var(--pc-text-muted)] text-center m-0">
                     No chats match this filter.
@@ -844,46 +1972,65 @@ export default function App() {
                 ) : (
                   chats.map((c) => {
                     const active = c.id === selectedChatId;
+                    const ts = formatShortTime(c.last_message_at);
                     return (
-                      <button
+                      <a
                         key={c.id}
-                        type="button"
-                        onClick={() => setSelectedChatId(c.id)}
-                        className={`w-full text-left px-3.5 py-3 transition-colors border-0 cursor-pointer block ${
+                        data-chat-id={c.id}
+                        href={buildChatHref(c.id, chatFilterType, chatQuery)}
+                        aria-current={active ? "page" : undefined}
+                        className={`w-full text-left px-3 py-2.5 transition-colors no-underline text-inherit flex items-center gap-3 ${
                           active
                             ? "bg-[var(--pc-accent-soft)]"
                             : "bg-transparent hover:bg-[var(--pc-surface-subtle)]"
                         }`}
                       >
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="font-medium text-sm truncate text-[var(--pc-text)]">
-                            {c.title || "Untitled Chat"}
-                          </span>
-                          <span className="text-[11px] text-[var(--pc-text-muted)] shrink-0">
-                            {formatShortTime(c.last_message_at || c.last_seen_at)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[var(--pc-text-muted)] truncate m-0 mt-0.5">
-                          {c.last_message_preview || "No preview yet"}
-                        </p>
-                        <div className="flex items-center gap-1.5 mt-1.5">
-                          <span
-                            className={`pc-chip ${
-                              c.chat_type === "group" ? "pc-chip--info" : "pc-chip--neutral"
-                            }`}
-                          >
-                            {c.chat_type === "dm" ? "Direct" : c.chat_type}
-                          </span>
-                          <span className="text-[11px] text-[var(--pc-text-muted)]">
-                            {c.message_count} msg{c.message_count === 1 ? "" : "s"}
-                          </span>
-                          {c.notes && (
-                            <span className="pc-chip pc-chip--warn">
-                              <StickyNote size={10} /> Note
+                        <ChatAvatar name={c.title || "?"} src={c.avatar_data} size={44} />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-medium text-sm truncate text-[var(--pc-text)]">
+                              {c.title || "Untitled Chat"}
                             </span>
-                          )}
+                            {ts && (
+                              <span className="text-[11px] text-[var(--pc-text-muted)] shrink-0">
+                                {ts}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 mt-0.5">
+                            <p className="text-xs text-[var(--pc-text-muted)] truncate m-0 flex-1">
+                              {c.last_message_preview || "No preview yet"}
+                            </p>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {c.chat_type === "group" && (
+                                <span className="pc-chip pc-chip--info !text-[10px] !py-0">
+                                  Group
+                                </span>
+                              )}
+                              {c.is_archived && chatFilterType !== "archived" && (
+                                <span className="pc-chip pc-chip--neutral !text-[10px] !py-0">
+                                  Archived
+                                </span>
+                              )}
+                              {c.notes && (
+                                <span className="pc-chip pc-chip--warn !text-[10px] !py-0" title="Has private note">
+                                  <StickyNote size={9} />
+                                </span>
+                              )}
+                              <span
+                                className={`inline-flex items-center justify-center rounded-md px-1.5 py-0.5 text-[10px] font-medium tabular-nums leading-none ${
+                                  c.message_count > 0
+                                    ? "bg-[var(--pc-surface-subtle)] border border-[var(--pc-border)] text-[var(--pc-text-muted)]"
+                                    : "text-[var(--pc-text-muted)]/60"
+                                }`}
+                                title={`${c.message_count} ${c.message_count === 1 ? "message" : "messages"} downloaded in Echo mirror`}
+                              >
+                                {c.message_count} {c.message_count === 1 ? "msg" : "msgs"}
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                      </button>
+                      </a>
                     );
                   })
                 )}
@@ -891,111 +2038,387 @@ export default function App() {
             </aside>
 
             {/* Detail Thread */}
-            <section className="lg:col-span-8 pc-card flex flex-col min-h-[420px] max-h-[calc(100dvh-10rem)]">
+            <section className="flex-1 min-w-0 flex flex-col bg-[var(--pc-surface)]">
               {!selectedChat ? (
-                <div className="flex-1 grid place-items-center p-8 text-sm text-[var(--pc-text-muted)]">
+                <div className="flex-1 grid place-items-center p-8 text-sm text-[var(--pc-text-muted)] bg-[var(--pc-surface-subtle)]/40">
                   Select a chat to read captured messages.
                 </div>
-              ) : (
-                <>
-                  <div className="p-4 border-b border-[var(--pc-border)] flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h2 className="text-base font-semibold m-0 truncate">{selectedChat.title}</h2>
-                        <span className="pc-chip pc-chip--accent">
-                          {selectedChat.chat_type === "dm" ? "Direct" : selectedChat.chat_type}
-                        </span>
-                      </div>
-                      {selectedChat.jid && (
-                        <p className="text-xs font-mono text-[var(--pc-text-muted)] m-0">
-                          {selectedChat.jid}
-                        </p>
-                      )}
-                      {selectedChat.participant_names && (
-                        <p className="text-xs text-[var(--pc-text-muted)] m-0">
-                          Participants: {selectedChat.participant_names}
-                        </p>
-                      )}
-                      {selectedChat.description && (
-                        <p className="text-xs text-[var(--pc-text-muted)] m-0">
-                          {selectedChat.description}
-                        </p>
-                      )}
-                      {selectedChat.notes && (
-                        <p className="text-xs bg-[var(--pc-warn-soft)] text-[var(--pc-warn)] rounded-md px-2.5 py-1.5 m-0 mt-1.5">
-                          <strong>Private note:</strong> {selectedChat.notes}
-                        </p>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="pc-btn pc-btn--secondary pc-btn--sm"
-                      onClick={() => {
-                        setChatNoteDraft(selectedChat.notes || "");
-                        setEditingChatNote(true);
-                      }}
-                    >
-                      <StickyNote size={14} />
-                      {selectedChat.notes ? "Edit note" : "Add note"}
-                    </button>
-                  </div>
-
-                  <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[var(--pc-bg)]">
-                    {loadingChat ? (
-                      <p className="text-sm text-[var(--pc-text-muted)] text-center py-6 m-0">
-                        Loading messages…
-                      </p>
-                    ) : chatMessages.length === 0 ? (
-                      <p className="text-sm text-[var(--pc-text-muted)] text-center py-6 m-0">
-                        No messages captured in this chat yet. Open the conversation on WhatsApp Web
-                        or import its <code>.txt</code> export.
-                      </p>
-                    ) : (
-                      chatMessages.map((m) => (
-                        <div
-                          key={m.id}
-                          className={`flex ${m.is_from_me ? "justify-end" : "justify-start"}`}
-                        >
-                          <div
-                            className={`max-w-[82%] rounded-xl px-3.5 py-2.5 border text-sm space-y-1 ${
-                              m.is_from_me
-                                ? "bg-[var(--pc-accent-soft)] border-[var(--pc-accent)]/25"
-                                : "bg-[var(--pc-surface)] border-[var(--pc-border)]"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-3 text-[11px] text-[var(--pc-text-muted)]">
-                              <span className="font-semibold text-[var(--pc-text)]">
-                                {m.is_from_me ? m.sender_name || "You" : m.sender_name || "Contact"}
+              ) : (() => {
+                const participants = parseParticipantList(selectedChat.participant_names);
+                const hasMeta = Boolean(
+                  participants.length > 0 ||
+                    selectedChat.description ||
+                    selectedChat.jid ||
+                    selectedChat.notes,
+                );
+                const headerSubtitle =
+                  participants.length > 0
+                    ? `${participants.slice(0, 5).join(", ")}${
+                        participants.length > 5 ? ` … (${participants.length} participants)` : ""
+                      }`
+                    : selectedChat.description || "";
+                return (
+                  <>
+                    {/* Compact WhatsApp-style single-bar header */}
+                    <div className="px-4 py-2.5 border-b border-[var(--pc-border)] flex items-center justify-between gap-3 shrink-0 bg-[var(--pc-surface)]">
+                      <button
+                        type="button"
+                        onClick={() => hasMeta && setShowChatInfo((v) => !v)}
+                        className={`flex items-center gap-3 min-w-0 flex-1 text-left bg-transparent border-0 p-0 ${
+                          hasMeta ? "cursor-pointer" : "cursor-default"
+                        }`}
+                        title={hasMeta ? "Click to toggle chat info & participants" : undefined}
+                      >
+                        <ChatAvatar
+                          name={selectedChat.title || "?"}
+                          src={selectedChat.avatar_data}
+                          size={40}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <h2 className="text-sm font-semibold m-0 truncate text-[var(--pc-text)]">
+                              {selectedChat.title}
+                            </h2>
+                            <span className="pc-chip pc-chip--accent !text-[10.5px] shrink-0">
+                              {formatChatTypeLabel(selectedChat.chat_type)}
+                            </span>
+                            <span
+                              className="pc-chip pc-chip--neutral !text-[10.5px] tabular-nums shrink-0"
+                              title={`${selectedChat.message_count} ${selectedChat.message_count === 1 ? "message" : "messages"} downloaded in Echo mirror`}
+                            >
+                              {selectedChat.message_count}{" "}
+                              {selectedChat.message_count === 1 ? "msg" : "msgs"}
+                            </span>
+                            {selectedChat.is_archived && (
+                              <span className="pc-chip pc-chip--neutral !text-[10.5px] shrink-0">
+                                Archived
                               </span>
-                              <span>{formatDateTime(m.sent_at)}</span>
-                            </div>
-                            {m.quoted_body && (
-                              <div className="border-l-2 border-[var(--pc-accent)] pl-2 py-0.5 text-xs text-[var(--pc-text-muted)] bg-[var(--pc-surface-subtle)] rounded-r">
-                                {m.quoted_sender && (
-                                  <div className="font-medium text-[var(--pc-text)]">
-                                    {m.quoted_sender}
-                                  </div>
-                                )}
-                                <div className="line-clamp-2">{m.quoted_body}</div>
-                              </div>
-                            )}
-                            {m.media_type && (
-                              <span className="pc-chip pc-chip--neutral uppercase">
-                                {m.media_type}
-                              </span>
-                            )}
-                            {m.body && (
-                              <p className="m-0 whitespace-pre-wrap break-words leading-relaxed">
-                                {m.body}
-                              </p>
                             )}
                           </div>
+                          {headerSubtitle && (
+                            <p className="text-xs text-[var(--pc-text-muted)] truncate m-0 mt-0.5">
+                              {headerSubtitle}
+                            </p>
+                          )}
                         </div>
-                      ))
+                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <a
+                          href={selectedChat.refresh_path || buildOpenWaHref("chat", selectedChat.id)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                          title="Open this chat in WhatsApp Web and automatically refresh the mirror"
+                        >
+                          <ExternalLink size={14} />
+                          <span className="hidden sm:inline">WhatsApp</span>
+                        </a>
+                        {selectedChat.chat_type === "group" && (
+                          <a
+                            href={buildChatMembersHref(selectedChat.id)}
+                            className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                            title="Open full group members directory with avatars & details"
+                          >
+                            <Users size={14} />
+                            <span className="hidden sm:inline">
+                              Members
+                              {selectedChatMemberCount > 0 ? ` (${selectedChatMemberCount})` : ""}
+                            </span>
+                          </a>
+                        )}
+                        {selectedChatContactId && (
+                          <a
+                            href={buildContactsHref(selectedChatContactId)}
+                            className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                            title="Open linked contact"
+                          >
+                            <Users size={14} />
+                            <span className="hidden sm:inline">Contact</span>
+                          </a>
+                        )}
+                        {hasMeta && (
+                          <button
+                            type="button"
+                            className={`pc-btn pc-btn--sm ${
+                              showChatInfo ? "pc-btn--primary" : "pc-btn--secondary"
+                            }`}
+                            onClick={() => setShowChatInfo((v) => !v)}
+                            title="Toggle chat details & participants"
+                          >
+                            <Info size={14} />
+                            <span className="hidden sm:inline">Info</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="pc-btn pc-btn--secondary pc-btn--sm"
+                          onClick={() => {
+                            setChatNoteDraft(selectedChat.notes || "");
+                            setEditingChatNote(true);
+                          }}
+                        >
+                          <StickyNote size={14} />
+                          <span className="hidden sm:inline">
+                            {selectedChat.notes ? "Edit note" : "Add note"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Collapsible Chat Info Drawer (keeps message canvas spacious!) */}
+                    {showChatInfo && hasMeta && (
+                      <div className="px-4 py-3 border-b border-[var(--pc-border)] bg-[var(--pc-surface-subtle)]/70 max-h-56 overflow-y-auto space-y-2.5 text-xs shrink-0">
+                        {selectedChat.notes && (
+                          <div className="bg-[var(--pc-warn-soft)] text-[var(--pc-warn)] rounded-md px-2.5 py-1.5">
+                            <strong>Private note:</strong> {selectedChat.notes}
+                          </div>
+                        )}
+                        {selectedChat.description && (
+                          <div>
+                            <div className="font-semibold text-[var(--pc-text-muted)] uppercase tracking-wider text-[10px] mb-0.5">
+                              Description
+                            </div>
+                            <p className="m-0 text-[var(--pc-text)] whitespace-pre-wrap">
+                              {selectedChat.description}
+                            </p>
+                          </div>
+                        )}
+                        {participants.length > 0 && (
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="font-semibold text-[var(--pc-text-muted)] uppercase tracking-wider text-[10px]">
+                                Participants ({Math.max(participants.length, selectedChatMemberCount)})
+                              </span>
+                              <a
+                                href={buildChatMembersHref(selectedChat.id)}
+                                className="text-[11px] font-medium text-[var(--pc-accent)] no-underline hover:underline"
+                              >
+                                View full directory →
+                              </a>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {participants.map((p, i) => (
+                                <a
+                                  key={`${p}-${i}`}
+                                  href={buildChatMembersHref(
+                                    selectedChat.id,
+                                    "all",
+                                    p.replace(/^~+\s*/, ""),
+                                  )}
+                                  className="px-2 py-0.5 rounded-full bg-[var(--pc-surface)] border border-[var(--pc-border)] text-[11px] text-[var(--pc-text)] no-underline hover:border-[var(--pc-accent)]"
+                                >
+                                  {p}
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {selectedChat.jid && (
+                          <div className="text-[11px] font-mono text-[var(--pc-text-muted)]">
+                            JID: {selectedChat.jid}
+                          </div>
+                        )}
+                      </div>
                     )}
-                  </div>
-                </>
-              )}
+
+                    {/* Compact private note strip when Info panel is closed */}
+                    {!showChatInfo && selectedChat.notes && (
+                      <div className="px-4 py-1.5 border-b border-[var(--pc-border)] bg-[var(--pc-warn-soft)] text-[var(--pc-warn)] text-xs flex items-center justify-between gap-2 shrink-0">
+                        <span className="truncate">
+                          <strong>Note:</strong> {selectedChat.notes}
+                        </span>
+                        <button
+                          type="button"
+                          className="text-[11px] underline bg-transparent border-0 text-current cursor-pointer shrink-0"
+                          onClick={() => {
+                            setChatNoteDraft(selectedChat.notes || "");
+                            setEditingChatNote(true);
+                          }}
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Message Thread Canvas */}
+                    <div
+                      ref={threadScrollRef}
+                      onWheel={(e) => {
+                        if (e.deltaY < 0) stickToBottomRef.current = false;
+                      }}
+                      onScroll={(e) => {
+                        const el = e.currentTarget;
+                        const distFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+                        if (el.scrollTop < lastThreadScrollTopRef.current - 4 && distFromBottom > 40) {
+                          stickToBottomRef.current = false;
+                        } else if (distFromBottom <= 8) {
+                          stickToBottomRef.current = true;
+                        }
+                        lastThreadScrollTopRef.current = el.scrollTop;
+                      }}
+                      className="flex-1 overflow-y-auto px-4 md:px-6 py-4 bg-[var(--pc-surface-subtle)]/55"
+                    >
+                      <div ref={threadContentRef} className="space-y-2">
+                      {loadingChat ? (
+                        <p className="text-sm text-[var(--pc-text-muted)] text-center py-8 m-0">
+                          Loading messages…
+                        </p>
+                      ) : chatMessages.length === 0 ? (
+                        <p className="text-sm text-[var(--pc-text-muted)] text-center py-8 m-0">
+                          No messages captured in this chat yet. Open the conversation on WhatsApp Web
+                          or import its <code>.txt</code> export.
+                        </p>
+                      ) : (
+                        chatMessages.map((m, idx) => {
+                          const prevDay = idx > 0 ? messageDayKey(chatMessages[idx - 1].sent_at) : "";
+                          const curDay = messageDayKey(m.sent_at);
+                          const showDivider = Boolean(curDay) && curDay !== prevDay;
+                          const emojiOnly = !m.media_type && Boolean(m.body) && isEmojiOnlyText(m.body);
+                          const isGroupChat = selectedChat.chat_type === "group";
+                          const hasThumb = Boolean(m.media_thumb_data);
+                          const isHighlighted = Boolean(highlightedMessageId) && m.id === highlightedMessageId;
+                          return (
+                            <div key={m.id} data-msg-id={m.id} className="space-y-2">
+                              {showDivider && (
+                                <div className="flex justify-center py-1.5">
+                                  <span className="px-3 py-1 rounded-full text-[11px] font-medium bg-[var(--pc-surface)] border border-[var(--pc-border)] text-[var(--pc-text-muted)] shadow-xs">
+                                    {formatDateDividerLabel(m.sent_at)}
+                                  </span>
+                                </div>
+                              )}
+                              <div className={`flex ${m.is_from_me ? "justify-end" : "justify-start"}`}>
+                                <div
+                                  key={isHighlighted ? `hl-${m.id}-${highlightedMessageId}` : m.id}
+                                  className={`max-w-[78%] rounded-xl px-3.5 py-2 border text-sm space-y-1 shadow-2xs transition-shadow ${
+                                    m.is_from_me
+                                      ? "bg-[var(--pc-accent-soft)] border-[var(--pc-accent)]/25 rounded-tr-sm"
+                                      : "bg-[var(--pc-surface)] border-[var(--pc-border)] rounded-tl-sm"
+                                  } ${isHighlighted ? "echo-msg-highlight" : ""}`}
+                                >
+                                  {isGroupChat && !m.is_from_me && m.sender_name && (
+                                    <div
+                                      className="text-[11.5px] font-semibold leading-tight"
+                                      style={{ color: senderColorFor(m.sender_name) }}
+                                    >
+                                      {m.sender_contact_id ? (
+                                        <a
+                                          href={buildContactsHref(m.sender_contact_id)}
+                                          className="no-underline hover:underline"
+                                          style={{ color: senderColorFor(m.sender_name) }}
+                                        >
+                                          {m.sender_name}
+                                        </a>
+                                      ) : (
+                                        m.sender_name
+                                      )}
+                                    </div>
+                                  )}
+                                  {m.quoted_body && (
+                                    <div className="border-l-2 border-[var(--pc-accent)] pl-2 py-0.5 text-xs text-[var(--pc-text-muted)] bg-[var(--pc-surface-subtle)] rounded-r">
+                                      {m.quoted_sender && (
+                                        <div className="font-medium text-[var(--pc-text)]">
+                                          {m.quoted_sender}
+                                        </div>
+                                      )}
+                                      <div className="line-clamp-2">{m.quoted_body}</div>
+                                    </div>
+                                  )}
+                                  {hasThumb && (
+                                    <MessageMediaThumb
+                                      src={m.media_thumb_data}
+                                      alt={m.body || "Photo"}
+                                      onLoaded={pinThreadToBottom}
+                                    />
+                                  )}
+                                  {m.media_type === "document" ? (
+                                    <div className="flex items-center gap-2.5 rounded-lg bg-[var(--pc-surface-subtle)] px-2.5 py-2 border border-[var(--pc-border)]">
+                                      <FileText size={18} className="text-[var(--pc-danger)] shrink-0" />
+                                      <div className="min-w-0">
+                                        <div className="text-xs font-medium text-[var(--pc-text)] break-words">
+                                          {m.body || "Document"}
+                                        </div>
+                                        <div className="text-[10px] uppercase tracking-wide text-[var(--pc-text-muted)]">
+                                          Document
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ) : m.media_type === "call" ? (() => {
+                                    const [callTitle, ...callMetaParts] = (m.body || "Call").split(" · ");
+                                    const callMeta = callMetaParts.join(" · ");
+                                    const isVideoCall = /video/i.test(callTitle);
+                                    return (
+                                      <div className="flex items-center gap-2.5 rounded-lg bg-[var(--pc-surface)]/80 px-2.5 py-2 border border-[var(--pc-border)] min-w-[170px]">
+                                        <span className="w-8 h-8 rounded-full bg-[var(--pc-surface-subtle)] border border-[var(--pc-border)] inline-flex items-center justify-center shrink-0 text-[var(--pc-text)]">
+                                          {isVideoCall ? <Video size={15} /> : <Phone size={15} />}
+                                        </span>
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-semibold text-[var(--pc-text)]">
+                                            {callTitle}
+                                          </div>
+                                          {callMeta && (
+                                            <div className="text-[11px] text-[var(--pc-text-muted)]">
+                                              {callMeta}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })() : (
+                                    <>
+                                      {m.media_type && !hasThumb && (
+                                        <span className="pc-chip pc-chip--neutral uppercase">
+                                          {m.media_type}
+                                        </span>
+                                      )}
+                                      {m.body && (
+                                        <p
+                                          className={`m-0 whitespace-pre-wrap break-words ${
+                                            emojiOnly ? "text-3xl leading-none py-0.5" : "leading-relaxed"
+                                          }`}
+                                        >
+                                          {renderLinkifiedText(m.body)}
+                                        </p>
+                                      )}
+                                    </>
+                                  )}
+                                  <div className="flex items-center justify-end gap-1.5 text-[10.5px] text-[var(--pc-text-muted)] pt-0.5">
+                                    <a
+                                      href={m.refresh_path || buildOpenWaHref("message", m.id)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-inherit opacity-55 hover:opacity-100 hover:text-[var(--pc-accent)] no-underline inline-flex items-center"
+                                      title="Open in WhatsApp Web & refresh this chat"
+                                      aria-label="Open in WhatsApp Web and refresh"
+                                    >
+                                      <ExternalLink size={10} />
+                                    </a>
+                                    <a
+                                      href={buildChatHref(selectedChat.id, chatFilterType, chatQuery, m.id)}
+                                      className="text-inherit no-underline hover:underline"
+                                      title={`${formatDateTime(m.sent_at)} — permalink to this message`}
+                                    >
+                                      {formatBubbleClock(m.sent_at)}
+                                    </a>
+                                    {m.is_from_me && (
+                                      <span
+                                        className="text-[var(--pc-accent)] font-semibold"
+                                        aria-label="Sent by you"
+                                      >
+                                        ✓✓
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
             </section>
           </div>
         )}
@@ -1032,22 +2455,28 @@ export default function App() {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 {contacts.map((c) => (
-                  <button
+                  <a
                     key={c.id}
-                    type="button"
-                    onClick={() => void openContactById(c.id)}
-                    className="pc-card p-4 text-left space-y-2 hover:border-[var(--pc-accent)] transition-colors cursor-pointer"
+                    href={buildContactsHref(c.id, contactQuery)}
+                    className="pc-card p-4 text-left space-y-2 hover:border-[var(--pc-accent)] transition-colors no-underline text-inherit block"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-semibold m-0 truncate text-[var(--pc-text)]">
-                          {c.full_name || c.push_name || c.phone || c.jid || "Unnamed Contact"}
-                        </h3>
-                        {c.push_name && c.push_name !== c.full_name && (
-                          <p className="text-xs text-[var(--pc-text-muted)] m-0 truncate">
-                            ~{c.push_name}
-                          </p>
-                        )}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <ChatAvatar
+                          name={c.full_name || c.push_name || c.phone || "?"}
+                          src={c.avatar_data}
+                          size={38}
+                        />
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-semibold m-0 truncate text-[var(--pc-text)]">
+                            {c.full_name || c.push_name || c.phone || c.jid || "Unnamed Contact"}
+                          </h3>
+                          {c.push_name && c.push_name !== c.full_name && (
+                            <p className="text-xs text-[var(--pc-text-muted)] m-0 truncate">
+                              ~{c.push_name}
+                            </p>
+                          )}
+                        </div>
                       </div>
                       {c.notes && (
                         <span className="pc-chip pc-chip--warn shrink-0">
@@ -1066,7 +2495,7 @@ export default function App() {
                     <p className="text-[11px] text-[var(--pc-text-muted)] m-0 pt-1">
                       Last seen {formatShortTime(c.last_seen_at)}
                     </p>
-                  </button>
+                  </a>
                 ))}
               </div>
             )}
@@ -1108,22 +2537,48 @@ export default function App() {
                   <article key={m.id} className="p-4 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => openChatById(m.chat_id)}
-                          className="pc-chip pc-chip--accent border-0 cursor-pointer"
+                        <a
+                          href={buildChatHref(m.chat_id, "all", "", m.id)}
+                          className="pc-chip pc-chip--accent no-underline"
                         >
                           {m.chat_title || "Chat"}
-                        </button>
-                        <span className="font-semibold text-[var(--pc-text)]">
-                          {m.is_from_me ? m.sender_name || "You" : m.sender_name || "Contact"}
-                        </span>
+                        </a>
+                        {m.sender_contact_id && !m.is_from_me ? (
+                          <a
+                            href={buildContactsHref(m.sender_contact_id)}
+                            className="font-semibold text-[var(--pc-text)] no-underline hover:underline"
+                          >
+                            {m.sender_name || "Contact"}
+                          </a>
+                        ) : (
+                          <span className="font-semibold text-[var(--pc-text)]">
+                            {m.is_from_me ? m.sender_name || "You" : m.sender_name || "Contact"}
+                          </span>
+                        )}
                         {m.is_from_me && <span className="pc-chip pc-chip--neutral">You</span>}
                         {m.media_type && (
                           <span className="pc-chip pc-chip--info uppercase">{m.media_type}</span>
                         )}
                       </div>
-                      <span className="text-[var(--pc-text-muted)]">{formatDateTime(m.sent_at)}</span>
+                      <div className="flex items-center gap-2.5">
+                        <a
+                          href={m.refresh_path || buildOpenWaHref("message", m.id)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[var(--pc-text-muted)] hover:text-[var(--pc-accent)] no-underline"
+                          title="Open in WhatsApp Web & queue an automatic mirror refresh"
+                        >
+                          <ExternalLink size={11} />
+                          WhatsApp
+                        </a>
+                        <a
+                          href={buildChatHref(m.chat_id, "all", "", m.id)}
+                          className="text-[var(--pc-text-muted)] no-underline hover:underline"
+                          title="Open message in chat"
+                        >
+                          {formatDateTime(m.sent_at)}
+                        </a>
+                      </div>
                     </div>
                     {m.quoted_body && (
                       <div className="border-l-2 border-[var(--pc-accent)] pl-2.5 text-xs text-[var(--pc-text-muted)]">
@@ -1205,10 +2660,18 @@ export default function App() {
               </form>
 
               {importResult && (
-                <div className="rounded-lg border border-[var(--pc-accent)]/30 bg-[var(--pc-accent-soft)] p-4 space-y-1.5 text-sm">
-                  <div className="font-semibold text-[var(--pc-accent)] flex items-center gap-2">
-                    <FileText size={15} />
-                    Imported &ldquo;{importResult.chat_title}&rdquo; ({importResult.chat_type})
+                <div className="rounded-lg border border-[var(--pc-accent)]/30 bg-[var(--pc-accent-soft)] p-4 space-y-2 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold text-[var(--pc-accent)] flex items-center gap-2">
+                      <FileText size={15} />
+                      Imported &ldquo;{importResult.chat_title}&rdquo; ({importResult.chat_type})
+                    </div>
+                    <a
+                      href={buildChatHref("", "all", importResult.chat_title)}
+                      className="pc-btn pc-btn--secondary pc-btn--sm no-underline shrink-0"
+                    >
+                      View in Chats
+                    </a>
                   </div>
                   <p className="text-xs text-[var(--pc-text)] m-0">
                     Parsed {importResult.parsed_messages} messages · upserted{" "}
@@ -1300,9 +2763,22 @@ export default function App() {
                 <h2 className="text-base font-semibold m-0">Write-Only Chrome Ingest Tokens</h2>
                 <p className="text-xs text-[var(--pc-text-muted)] m-0 mt-1">
                   Tokens (<code>echo_ing_…</code>) can only push passive captures to{" "}
-                  <code>/api/ingest/batch</code> and test <code>/api/ingest/ping</code>. They cannot
-                  read your archive, run SQL, or appear in backups.
+                  <code>/api/ingest/batch</code>, test <code>/api/ingest/ping</code>, and fetch
+                  PII-free hash queues from <code>/api/ingest/enrichment-queue</code> for opt-in
+                  Autopilot. They cannot read your archive, run SQL, or appear in backups.
                 </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-[var(--pc-text-muted)]">
+                  Server URL (for Chrome Extension)
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="flex-1 min-w-[220px] px-3 py-2 rounded-lg bg-[var(--pc-surface-subtle)] border border-[var(--pc-border)] text-xs text-[var(--pc-accent)] font-mono truncate">
+                    {origin}
+                  </code>
+                  <CopyButton value={origin} label="Copy URL" />
+                </div>
               </div>
 
               <form onSubmit={onCreateToken} className="flex flex-wrap gap-2">
@@ -1406,14 +2882,17 @@ export default function App() {
                   <strong>Test connection</strong>.
                 </li>
                 <li>
-                  Use <code>https://web.whatsapp.com</code> normally. Echo passively reads only what
-                  is already visible in the DOM — zero clicks, zero auto-scrolling, zero DOM edits.
+                  Use <code>https://web.whatsapp.com</code> normally for 100% passive capture, or
+                  start read-only <strong>Autopilot</strong> (Start / Stop, full speed) from the
+                  extension popup with unread-chat protection and automatic circuit breakers.
                 </li>
               </ol>
             </section>
           </div>
         )}
-      </main>
+          </div>
+        </main>
+      </div>
 
       {/* Edit Chat Note Dialog */}
       {editingChatNote && selectedChat && (
@@ -1463,7 +2942,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Contact Detail Modal */}
+      {/* Contact Detail Modal (URL-driven via #/contacts/<id>) */}
       {contactDetail && (
         <div
           className="pc-dialog-backdrop"
@@ -1471,33 +2950,69 @@ export default function App() {
           aria-modal="true"
           aria-label="Contact detail"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setContactDetail(null);
+            if (e.target === e.currentTarget) navigateHash(buildContactsHref("", contactQuery));
           }}
         >
           <div className="pc-dialog-content space-y-5">
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-semibold m-0">
-                  {contactDetail.contact.full_name ||
+              <div className="flex items-center gap-3 min-w-0">
+                <ChatAvatar
+                  name={
+                    contactDetail.contact.full_name ||
                     contactDetail.contact.push_name ||
                     contactDetail.contact.phone ||
-                    "Contact"}
-                </h3>
-                {contactDetail.contact.push_name &&
-                  contactDetail.contact.push_name !== contactDetail.contact.full_name && (
-                    <p className="text-xs text-[var(--pc-text-muted)] m-0">
-                      ~{contactDetail.contact.push_name}
-                    </p>
-                  )}
+                    "?"
+                  }
+                  src={contactDetail.contact.avatar_data}
+                  size={44}
+                />
+                <div className="min-w-0">
+                  <h3 className="text-base font-semibold m-0 truncate">
+                    {contactDetail.contact.full_name ||
+                      contactDetail.contact.push_name ||
+                      contactDetail.contact.phone ||
+                      "Contact"}
+                  </h3>
+                  {contactDetail.contact.push_name &&
+                    contactDetail.contact.push_name !== contactDetail.contact.full_name && (
+                      <p className="text-xs text-[var(--pc-text-muted)] m-0">
+                        ~{contactDetail.contact.push_name}
+                      </p>
+                    )}
+                </div>
               </div>
-              <button
-                type="button"
-                className="pc-btn pc-btn--ghost pc-btn--icon"
-                onClick={() => setContactDetail(null)}
-                aria-label="Close"
-              >
-                <X size={16} />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={
+                    contactDetail.contact.refresh_path ||
+                    buildOpenWaHref("contact", contactDetail.contact.id)
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                  title="Open in WhatsApp Web and queue an automatic mirror refresh"
+                >
+                  <ExternalLink size={14} />
+                  WhatsApp
+                </a>
+                {contactDetail.dm_chat_id && (
+                  <a
+                    href={buildChatHref(contactDetail.dm_chat_id)}
+                    className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                  >
+                    <MessagesSquare size={14} />
+                    Open chat
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="pc-btn pc-btn--ghost pc-btn--icon"
+                  onClick={() => navigateHash(buildContactsHref("", contactQuery))}
+                  aria-label="Close"
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
 
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs m-0">
@@ -1548,27 +3063,21 @@ export default function App() {
               ) : (
                 <div className="space-y-2 max-h-60 overflow-y-auto">
                   {contactDetail.messages.map((m) => (
-                    <div
+                    <a
                       key={m.id}
-                      className="rounded-lg p-2.5 bg-[var(--pc-surface-subtle)] text-xs space-y-1"
+                      href={buildChatHref(m.chat_id, "all", "", m.id)}
+                      className="block rounded-lg p-2.5 bg-[var(--pc-surface-subtle)] border border-transparent hover:border-[var(--pc-accent)]/50 transition-colors text-xs space-y-1 no-underline text-inherit"
                     >
                       <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--pc-text-muted)]">
-                        <button
-                          type="button"
-                          className="font-medium text-[var(--pc-accent)] bg-transparent border-0 p-0 cursor-pointer"
-                          onClick={() => {
-                            setContactDetail(null);
-                            openChatById(m.chat_id);
-                          }}
-                        >
-                          {m.chat_title || "Chat"}
-                        </button>
+                        <span className="font-medium text-[var(--pc-accent)]">
+                          Open chat ({m.chat_title || "Chat"})
+                        </span>
                         <span>{formatDateTime(m.sent_at)}</span>
                       </div>
-                      <p className="m-0 whitespace-pre-wrap text-[var(--pc-text)]">
+                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--pc-text)]">
                         {m.body || `[${m.media_type}]`}
                       </p>
-                    </div>
+                    </a>
                   ))}
                 </div>
               )}

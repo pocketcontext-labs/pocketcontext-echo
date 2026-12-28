@@ -222,12 +222,12 @@ func addMCPTool[I any](server *mcp.Server, api http.Handler, cfg *appconfig.Publ
 }
 
 type mcpEchoReadInput struct {
-	Op    string         `json:"op" jsonschema:"workspace.info, stats.overview, chat.list, chat.get, contact.list, contact.get, message.list, ingest.runs, token.list, or settings.get"`
-	Input map[string]any `json:"input,omitempty" jsonschema:"operation parameters (e.g. id, query, chat_type, chat_id, limit, offset)"`
+	Op    string         `json:"op" jsonschema:"workspace.info, stats.overview, chat.list, chat.get, chat.members, contact.list, contact.get, message.list, message.get, ingest.runs, enrichment.queue, refresh.list, token.list, or settings.get"`
+	Input map[string]any `json:"input,omitempty" jsonschema:"operation parameters (e.g. id, query, role [all|admin|active|dm], chat_type [all|dm|group|archived], archived [all|active|only], chat_id, kinds, limit, offset)"`
 }
 
 type mcpEchoWriteInput struct {
-	Op             string         `json:"op" jsonschema:"ingest.batch, import.chat, chat.note, contact.note, token.create, token.revoke, or settings.mcp_redirects.set"`
+	Op             string         `json:"op" jsonschema:"ingest.batch, import.chat, chat.note, contact.note, refresh.queue, token.create, token.revoke, or settings.mcp_redirects.set"`
 	Input          map[string]any `json:"input,omitempty" jsonschema:"operation parameters"`
 	IdempotencyKey string         `json:"idempotency_key,omitempty" jsonschema:"optional unique key to make retries safe"`
 	ReportedAgent  string         `json:"reported_agent,omitempty" jsonschema:"optional agent name"`

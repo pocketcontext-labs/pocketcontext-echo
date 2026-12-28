@@ -46,18 +46,38 @@ export function EchoMark({ size = 24 }: { size?: number }) {
   );
 }
 
-export default function Brand() {
-  return (
-    <span className="inline-flex items-center gap-2.5 select-none">
-      <EchoMark size={26} />
-      <span className="inline-flex items-baseline gap-1.5 leading-none">
-        <span className="text-[15px] font-semibold tracking-tight text-[var(--pc-text)]">
-          PocketContext
-        </span>
-        <span className="text-[11px] font-bold tracking-[0.12em] uppercase text-[var(--pc-accent)]">
-          ECHO
-        </span>
-      </span>
-    </span>
+export default function Brand({
+  compact = false,
+  href,
+}: {
+  compact?: boolean;
+  href?: string;
+}) {
+  const content = (
+    <div className="inline-flex items-center gap-2.5 select-none">
+      <EchoMark size={28} />
+      {!compact && (
+        <div className="leading-tight text-left">
+          <div className="text-sm font-semibold tracking-tight text-[var(--pc-text)]">
+            PocketContext
+          </div>
+          <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--pc-accent)]">
+            Echo
+          </div>
+        </div>
+      )}
+    </div>
   );
+
+  if (href) {
+    return (
+      <a
+        href={href}
+        className="inline-flex items-center rounded-lg hover:opacity-85 transition-opacity no-underline focus-visible:outline-2 focus-visible:outline-[var(--pc-accent)] focus-visible:outline-offset-2"
+      >
+        {content}
+      </a>
+    );
+  }
+  return content;
 }

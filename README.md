@@ -4,11 +4,13 @@ Personal passive WhatsApp Web memory archive, full-text FTS5 search, official `.
 
 ## Key Features
 
-- **100% Passive Chrome Extension (`extension/`):** Observes only what is already rendered in `https://web.whatsapp.com` (visible chat list, open chat messages with quoted replies & media indicators, and open Contact/Group Info drawer). Zero clicks, zero auto-scrolling, zero DOM edits, zero extra WhatsApp requests.
+- **Passive Chrome Extension + Opt-In Read-Only Autopilot (`extension/`):** Strictly passive read-only DOM observation on `https://web.whatsapp.com` by default, plus optional manual read-only Autopilot (normal chats, Archived folder, or current chat; skip-unchanged tracking; older-history & inline photo preview loading; avatar & Group/Contact Info scraping; unread-chat protection & QR/session circuit breakers).
+- **One-Click WhatsApp Priority Refresh Backlog:** Every Echo resource (`chat`, `members`, `contact`, `message`) exposes a `whatsapp_url` and `/#/open-wa/<type>/<id>` link that queues a strictly PII-free priority refresh job in Echo (`refresh.queue`) and opens WhatsApp Web so the extension immediately pulls fresh messages, media previews, and metadata on load.
+- **WhatsApp-Style Reader & Group Members Directory:** Split master-detail chat reader matching WhatsApp order (including Archived filter, avatars, inline media previews, call cards, neutral mirror message counts, auto-scroll to newest, full hash deep-links with Back/Forward and animated `?msg=<id>` highlight, and a dedicated `#/chats/<id>/members` directory).
 - **Official WhatsApp `.txt` Chat Export Backfill:** Upload exported iOS or Android `.txt` files directly in **Chat Export** (or via CLI / MCP). Chats merge cleanly across DOM capture and `.txt` export without splitting, and messages deduplicate across sources.
 - **Instant Full-Text Search (FTS5) & Read-Only SQL:** Search across `messages`, `chats`, and `contacts` in the web UI, CLI, or remote MCP.
 - **Remote MCP Server (`/mcp`):** Exposes `echo_read`, `echo_write`, `echo_search`, `echo_schema`, and `echo_query` over OAuth 2.1 + PKCE.
-- **Write-Only Ingest Tokens (`echo_ing_*`):** Revocable tokens scoped strictly to `GET/HEAD /api/ingest/ping` and `POST /api/ingest/batch`, stored only as SHA-256 hashes and scrubbed from portable backups.
+- **Write-Only Ingest Tokens (`echo_ing_*`):** Revocable tokens scoped strictly to `GET/HEAD /api/ingest/ping`, `POST /api/ingest/batch`, and PII-free `GET/HEAD /api/ingest/enrichment-queue`, stored only as SHA-256 hashes and scrubbed from portable backups.
 - **Single Binary & PocketContext Drop Guest:** Runs locally (`pocketcontext-echo init && pocketcontext-echo open`) or deploys to PocketContext Drop (`drop/build.sh`, `1×` 256 MiB tier).
 
 ## Quick Start (Local)

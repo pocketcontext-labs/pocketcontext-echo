@@ -25,14 +25,25 @@ func DispatchRead(app core.App, op string, input map[string]any) (any, error) {
 		return opChatList(app, input)
 	case "chat.get":
 		return opChatGet(app, input)
+	case "chat.members":
+		return opChatMembers(app, input)
 	case "contact.list":
 		return opContactList(app, input)
 	case "contact.get":
 		return opContactGet(app, input)
 	case "message.list":
 		return opMessageList(app, input)
+	case "message.get":
+		return opMessageGet(app, input)
 	case "ingest.runs":
 		return opIngestRuns(app, input)
+	case "enrichment.queue":
+		kinds := ParseEnrichmentKinds(strInput(input, "kinds"))
+		limit := clampInt(intInput(input, "limit", 25), 1, 100)
+		return BuildEnrichmentQueue(app, kinds, limit)
+	case "refresh.list":
+		items := ListPendingRefreshHints(app)
+		return map[string]any{"pending_refreshes": items, "count": len(items)}, nil
 	case "token.list":
 		tokens, err := ListIngestTokens(app)
 		if err != nil {
@@ -72,6 +83,8 @@ func DispatchWrite(app core.App, op string, input map[string]any) (any, error) {
 		return opChatNote(app, input)
 	case "contact.note":
 		return opContactNote(app, input)
+	case "refresh.queue":
+		return EnqueueRefreshJob(app, strInput(input, "resource_type"), strInput(input, "resource_id"))
 	case "token.create":
 		meta, secret, err := CreateIngestToken(app, strInput(input, "label"))
 		if err != nil {
@@ -133,48 +146,77 @@ func opStatsOverview(app core.App) (any, error) {
 		}
 		counts[table] = n
 	}
-	var dmChats, groupChats, activeTokens int
-	_ = app.DB().NewQuery("SELECT count(*) FROM chats WHERE chat_type = 'dm'").Row(&dmChats)
-	_ = app.DB().NewQuery("SELECT count(*) FROM chats WHERE chat_type = 'group'").Row(&groupChats)
+	var dmChats, groupChats, archivedChats, activeTokens int
+	_ = app.DB().NewQuery("SELECT count(*) FROM chats WHERE chat_type = 'dm' AND COALESCE(is_archived, 0) = 0").Row(&dmChats)
+	_ = app.DB().NewQuery("SELECT count(*) FROM chats WHERE chat_type = 'group' AND COALESCE(is_archived, 0) = 0").Row(&groupChats)
+	_ = app.DB().NewQuery("SELECT count(*) FROM chats WHERE COALESCE(is_archived, 0) = 1").Row(&archivedChats)
 	_ = app.DB().NewQuery("SELECT count(*) FROM ingest_tokens WHERE revoked_at = ''").Row(&activeTokens)
 
 	runs, _ := listIngestRuns(app, 10)
 	return map[string]any{
-		"contacts":      counts["contacts"],
-		"chats":         counts["chats"],
-		"dm_chats":      dmChats,
-		"group_chats":   groupChats,
-		"messages":      counts["messages"],
-		"ingest_runs":   counts["ingest_runs"],
-		"active_tokens": activeTokens,
-		"recent_runs":   runs,
+		"contacts":       counts["contacts"],
+		"chats":          counts["chats"],
+		"dm_chats":       dmChats,
+		"group_chats":    groupChats,
+		"archived_chats": archivedChats,
+		"messages":       counts["messages"],
+		"ingest_runs":    counts["ingest_runs"],
+		"active_tokens":  activeTokens,
+		"recent_runs":    runs,
 	}, nil
 }
 
 func opChatList(app core.App, input map[string]any) (any, error) {
 	query := strings.TrimSpace(strInput(input, "query"))
 	chatType := strings.TrimSpace(strings.ToLower(strInput(input, "chat_type")))
+	archived := strings.TrimSpace(strings.ToLower(strInput(input, "archived")))
 	limit := clampInt(intInput(input, "limit", 50), 1, 200)
 	offset := clampInt(intInput(input, "offset", 0), 0, 100000)
 
-	clauses := []string{}
-	params := dbx.Params{}
-	if chatType != "" && chatType != "all" {
-		clauses = append(clauses, "chat_type = {:ct}")
-		params["ct"] = chatType
+	// Sort in WhatsApp Web visual order (list_order > 0 ascending) first,
+	// falling back to last_message_at / last_seen_at descending for non-sidebar chats.
+	whereSQL := []string{}
+	sqlParams := dbx.Params{"limit": limit, "offset": offset}
+	if chatType == "archived" {
+		whereSQL = append(whereSQL, "COALESCE(is_archived, 0) = 1")
+	} else {
+		if chatType != "" && chatType != "all" {
+			whereSQL = append(whereSQL, "chat_type = {:ct}")
+			sqlParams["ct"] = chatType
+		}
+		switch archived {
+		case "only", "true", "1":
+			whereSQL = append(whereSQL, "COALESCE(is_archived, 0) = 1")
+		case "active", "false", "0":
+			whereSQL = append(whereSQL, "COALESCE(is_archived, 0) = 0")
+		}
 	}
 	if query != "" {
-		clauses = append(clauses, "(title ~ {:q} || participant_names ~ {:q} || last_message_preview ~ {:q} || notes ~ {:q} || jid ~ {:q})")
-		params["q"] = query
+		likeQ := "%" + strings.ToLower(query) + "%"
+		whereSQL = append(whereSQL, "(LOWER(COALESCE(title, '')) LIKE {:q} OR LOWER(COALESCE(participant_names, '')) LIKE {:q} OR LOWER(COALESCE(last_message_preview, '')) LIKE {:q} OR LOWER(COALESCE(notes, '')) LIKE {:q} OR LOWER(COALESCE(jid, '')) LIKE {:q})")
+		sqlParams["q"] = likeQ
 	}
-	filter := strings.Join(clauses, " && ")
-	records, err := app.FindRecordsByFilter("chats", filter, "-last_message_at,-last_seen_at,-updated", limit, offset, params)
-	if err != nil {
+	sqlStr := "SELECT id FROM chats"
+	if len(whereSQL) > 0 {
+		sqlStr += " WHERE " + strings.Join(whereSQL, " AND ")
+	}
+	sqlStr += ` ORDER BY
+		CASE WHEN COALESCE(list_order, 0) > 0 THEN 0 ELSE 1 END ASC,
+		CASE WHEN COALESCE(list_order, 0) > 0 THEN list_order ELSE 2147483647 END ASC,
+		last_message_at DESC,
+		last_seen_at DESC,
+		updated DESC
+		LIMIT {:limit} OFFSET {:offset}`
+
+	var ids []string
+	if err := app.DB().NewQuery(sqlStr).Bind(sqlParams).Column(&ids); err != nil {
 		return nil, err
 	}
-	items := make([]map[string]any, 0, len(records))
-	for _, r := range records {
-		items = append(items, serializeChat(r))
+	items := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		if r, err := app.FindRecordById("chats", id); err == nil && r != nil {
+			items = append(items, serializeChat(r))
+		}
 	}
 	return map[string]any{"chats": items, "count": len(items)}, nil
 }
@@ -202,10 +244,31 @@ func opChatGet(app core.App, input map[string]any) (any, error) {
 	}
 	var total int
 	_ = app.DB().NewQuery("SELECT count(*) FROM messages WHERE chat_id = {:cid}").Bind(dbx.Params{"cid": rec.Id}).Row(&total)
+
+	// Link DM chat to its matching contact record (for internal cross-linking in UI).
+	contactID := ""
+	if rec.GetString("chat_type") == "dm" {
+		if jid := NormalizeJID(rec.GetString("jid")); jid != "" && !IsGroupJID(jid) {
+			if cRec, err := app.FindFirstRecordByFilter("contacts", "jid = {:j}", dbx.Params{"j": jid}); err == nil && cRec != nil {
+				contactID = cRec.Id
+			}
+		}
+		if contactID == "" {
+			if title := strings.TrimSpace(rec.GetString("title")); title != "" {
+				var ids []string
+				if err := app.DB().NewQuery("SELECT id FROM contacts WHERE LOWER(TRIM(full_name)) = {:t} LIMIT 2").Bind(dbx.Params{"t": strings.ToLower(title)}).Column(&ids); err == nil && len(ids) == 1 {
+					contactID = ids[0]
+				}
+			}
+		}
+	}
+
 	return map[string]any{
 		"chat":           serializeChat(rec),
 		"messages":       serialized,
 		"total_messages": total,
+		"contact_id":     contactID,
+		"member_count":   countChatMembers(app, rec),
 	}, nil
 }
 
@@ -254,10 +317,48 @@ func opContactGet(app core.App, input map[string]any) (any, error) {
 	}
 	var total int
 	_ = app.DB().NewQuery("SELECT count(*) FROM messages WHERE sender_contact_id = {:cid}").Bind(dbx.Params{"cid": rec.Id}).Row(&total)
+
+	// Link contact to its direct chat (for internal cross-linking in UI).
+	dmChatID := ""
+	if jid := NormalizeJID(rec.GetString("jid")); jid != "" && !IsGroupJID(jid) {
+		if ch, err := app.FindFirstRecordByFilter("chats", "jid = {:j}", dbx.Params{"j": jid}); err == nil && ch != nil {
+			dmChatID = ch.Id
+		}
+	}
+	if dmChatID == "" {
+		if name := strings.TrimSpace(rec.GetString("full_name")); name != "" {
+			var ids []string
+			if err := app.DB().NewQuery("SELECT id FROM chats WHERE chat_type = 'dm' AND LOWER(TRIM(title)) = {:t} LIMIT 2").Bind(dbx.Params{"t": strings.ToLower(name)}).Column(&ids); err == nil && len(ids) == 1 {
+				dmChatID = ids[0]
+			}
+		}
+	}
+
 	return map[string]any{
 		"contact":        serializeContact(rec),
 		"messages":       serialized,
 		"total_messages": total,
+		"dm_chat_id":     dmChatID,
+	}, nil
+}
+
+func opMessageGet(app core.App, input map[string]any) (any, error) {
+	id := strings.TrimSpace(strInput(input, "id"))
+	if id == "" {
+		return nil, errors.New("message id is required")
+	}
+	rec, err := app.FindRecordById("messages", id)
+	if err != nil {
+		return nil, errors.New("message not found")
+	}
+	chatTitle := ""
+	if cid := rec.GetString("chat_id"); cid != "" {
+		if ch, err := app.FindRecordById("chats", cid); err == nil && ch != nil {
+			chatTitle = ch.GetString("title")
+		}
+	}
+	return map[string]any{
+		"message": serializeMessage(rec, chatTitle),
 	}, nil
 }
 
@@ -375,15 +476,20 @@ func loadChatTitleMap(app core.App, msgs []*core.Record) map[string]string {
 }
 
 func serializeContact(r *core.Record) map[string]any {
+	phone := r.GetString("phone")
+	jid := r.GetString("jid")
 	return map[string]any{
 		"id":            r.Id,
 		"natural_key":   r.GetString("natural_key"),
-		"jid":           r.GetString("jid"),
-		"phone":         r.GetString("phone"),
+		"jid":           jid,
+		"phone":         phone,
 		"full_name":     r.GetString("full_name"),
 		"push_name":     r.GetString("push_name"),
 		"about":         r.GetString("about"),
+		"avatar_data":   r.GetString("avatar_data"),
 		"notes":         r.GetString("notes"),
+		"whatsapp_url":  WhatsAppURLForPhone(phone, jid),
+		"refresh_path":  RefreshPathForResource("contact", r.Id),
 		"first_seen_at": r.GetString("first_seen_at"),
 		"last_seen_at":  r.GetString("last_seen_at"),
 		"created":       r.GetString("created"),
@@ -392,19 +498,33 @@ func serializeContact(r *core.Record) map[string]any {
 }
 
 func serializeChat(r *core.Record) map[string]any {
+	jid := r.GetString("jid")
+	title := r.GetString("title")
+	phone := ""
+	if !IsGroupJID(jid) {
+		phone = PhoneFromJID(jid)
+		if phone == "" && looksLikePhone(title) {
+			phone = NormalizePhone(title)
+		}
+	}
 	return map[string]any{
 		"id":                   r.Id,
 		"natural_key":          r.GetString("natural_key"),
 		"chat_key":             r.GetString("chat_key"),
-		"jid":                  r.GetString("jid"),
+		"jid":                  jid,
 		"chat_type":            r.GetString("chat_type"),
-		"title":                r.GetString("title"),
+		"is_archived":          r.GetBool("is_archived"),
+		"list_order":           r.GetInt("list_order"),
+		"avatar_data":          r.GetString("avatar_data"),
+		"title":                title,
 		"participant_names":    r.GetString("participant_names"),
 		"description":          r.GetString("description"),
 		"last_message_at":      r.GetString("last_message_at"),
 		"last_message_preview": r.GetString("last_message_preview"),
 		"message_count":        r.GetInt("message_count"),
 		"notes":                r.GetString("notes"),
+		"whatsapp_url":         WhatsAppURLForPhone(phone, jid),
+		"refresh_path":         RefreshPathForResource("chat", r.Id),
 		"first_seen_at":        r.GetString("first_seen_at"),
 		"last_seen_at":         r.GetString("last_seen_at"),
 		"created":              r.GetString("created"),
@@ -425,10 +545,12 @@ func serializeMessage(r *core.Record, chatTitle string) map[string]any {
 		"quoted_sender":     r.GetString("quoted_sender"),
 		"quoted_body":       r.GetString("quoted_body"),
 		"media_type":        r.GetString("media_type"),
+		"media_thumb_data":  r.GetString("media_thumb_data"),
 		"sent_at":           r.GetString("sent_at"),
 		"sent_precision":    r.GetString("sent_precision"),
 		"is_from_me":        r.GetBool("is_from_me"),
 		"source":            r.GetString("source"),
+		"refresh_path":      RefreshPathForResource("message", r.Id),
 		"first_seen_at":     r.GetString("first_seen_at"),
 		"last_seen_at":      r.GetString("last_seen_at"),
 		"created":           r.GetString("created"),
