@@ -11,7 +11,7 @@ import {
   type TrackedChatEntry,
   type TrackedChatsMap,
 } from "./autopilot";
-import { startDevHotReloadPolling } from "./kit";
+import { buildIngestHeaders, startDevHotReloadPolling } from "./kit";
 import type {
   AutopilotStepRequest,
   AutopilotStepResult,
@@ -276,9 +276,7 @@ async function testConnection(): Promise<{ ok: boolean; status: number; message:
   try {
     const resp = await fetch(`${cfg.serverUrl}/api/ingest/ping`, {
       method: "GET",
-      headers: {
-        "X-Echo-Ingest-Token": cfg.ingestToken,
-      },
+      headers: buildIngestHeaders("X-Echo-Ingest-Token", cfg.ingestToken),
       signal: controller.signal,
     });
     const text = await resp.text();
@@ -371,10 +369,9 @@ async function runFlushQueue(): Promise<{ ok: boolean; sent: number; upserted: n
       try {
         const resp = await fetch(`${cfg.serverUrl}/api/ingest/batch`, {
           method: "POST",
-          headers: {
+          headers: buildIngestHeaders("X-Echo-Ingest-Token", cfg.ingestToken, {
             "Content-Type": "application/json",
-            "X-Echo-Ingest-Token": cfg.ingestToken,
-          },
+          }),
           body: JSON.stringify(hydrated),
           signal: controller.signal,
         });
@@ -559,7 +556,7 @@ async function fetchEnrichmentQueue(
     });
     const resp = await fetch(`${cfg.serverUrl}/api/ingest/enrichment-queue?${qs.toString()}`, {
       method: "GET",
-      headers: { "X-Echo-Ingest-Token": cfg.ingestToken },
+      headers: buildIngestHeaders("X-Echo-Ingest-Token", cfg.ingestToken),
       signal: controller.signal,
     });
     if (resp.status === 401) {
@@ -617,10 +614,9 @@ async function markRefreshCompletedOnServer(jobId: string): Promise<void> {
   try {
     await fetch(`${cfg.serverUrl}/api/ingest/batch`, {
       method: "POST",
-      headers: {
+      headers: buildIngestHeaders("X-Echo-Ingest-Token", cfg.ingestToken, {
         "Content-Type": "application/json",
-        "X-Echo-Ingest-Token": cfg.ingestToken,
-      },
+      }),
       body: JSON.stringify({
         source: "extension",
         surface: "priority_refresh",

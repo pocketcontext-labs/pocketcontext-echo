@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import ExtensionSetupCard from "./ExtensionSetupCard";
 import GlobalSearchView, { HighlightedText } from "./GlobalSearchView";
 import Help from "./Help";
 import { api, type GlobalSearchResponse } from "./api";
@@ -71,6 +72,23 @@ describe("PocketContext Echo UI production invariants", () => {
     vi.spyOn(api, "refreshAuth").mockResolvedValue(true);
     vi.spyOn(api, "onAuthChange").mockReturnValue(() => {});
     vi.spyOn(api, "read").mockImplementation(async (op: string) => {
+      if (op === "workspace.info") {
+        return {
+          app: "pocketcontext-echo",
+          display_name: "PocketContext Echo",
+          version: "0.7.0",
+          extension: {
+            app_version: "0.7.0",
+            download_path: "/api/echo/extension.zip",
+            embedded_available: true,
+            embedded_sha256: "abc123",
+            github_zip_url:
+              "https://github.com/pocketcontext-labs/pocketcontext-echo/releases/download/v0.7.0/pocketcontext-echo-extension-v0.7.0.zip",
+            last_seen_version: "0.6.0",
+            update_available: true,
+          },
+        } as never;
+      }
       if (op === "stats.overview") {
         return {
           contacts: 2,
@@ -104,6 +122,9 @@ describe("PocketContext Echo UI production invariants", () => {
     );
     expect(navLinks[0]).toBe("Overview");
     expect(navLinks[1]).toBe("Search");
+    await waitFor(() => {
+      expect(screen.getByTitle("Chrome extension update available")).toBeTruthy();
+    });
 
     // Verify topbar Search ⌘K button and Open in WhatsApp link are present.
     const searchBtn = screen.getByRole("button", { name: "Global Search" });
@@ -245,5 +266,61 @@ describe("PocketContext Echo UI production invariants", () => {
     expect(screen.getByText("Open Chat")).toBeTruthy();
     expect(screen.getByText("With notes")).toBeTruthy();
     expect(screen.getByText("With media")).toBeTruthy();
+  });
+
+  it("ExtensionSetupCard renders pinned GitHub release download, server fallback, update banner, and embedded-only mode", async () => {
+    const dlSpy = vi.spyOn(api, "downloadExtensionZip").mockResolvedValue();
+
+    const { rerender } = render(
+      <ExtensionSetupCard
+        origin="https://echo.example.com"
+        info={{
+          app_version: "0.7.0",
+          download_path: "/api/echo/extension.zip",
+          embedded_available: true,
+          embedded_sha256: "deadbeef".repeat(8),
+          github_release_tag: "v0.7.0",
+          github_zip_url:
+            "https://github.com/pocketcontext-labs/pocketcontext-echo/releases/download/v0.7.0/pocketcontext-echo-extension-v0.7.0.zip",
+          github_sha256_url:
+            "https://github.com/pocketcontext-labs/pocketcontext-echo/releases/download/v0.7.0/pocketcontext-echo-extension-v0.7.0.zip.sha256",
+          install_dir: "~/.pocketcontext/extensions/pocketcontext-echo",
+          last_seen_version: "0.6.1",
+          update_available: true,
+        }}
+      />,
+    );
+
+    expect(screen.getByText("v0.7.0")).toBeTruthy();
+    expect(screen.getByText(/Update available: extension v0\.6\.1 → v0\.7\.0/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy Agent Prompt" })).toBeTruthy();
+    const ghLink = screen.getByRole("link", { name: "Download .zip" }) as HTMLAnchorElement;
+    expect(ghLink.href).toContain("pocketcontext-echo-extension-v0.7.0.zip");
+    const serverFallback = screen.getByRole("button", { name: "or download from this server" });
+    fireEvent.click(serverFallback);
+    await waitFor(() => {
+      expect(dlSpy).toHaveBeenCalledWith("pocketcontext-echo-extension-v0.7.0.zip");
+    });
+
+    // Dev / private build without GitHub release URL falls back to authenticated server download button.
+    rerender(
+      <ExtensionSetupCard
+        origin="http://127.0.0.1:8110"
+        info={{
+          app_version: "dev",
+          download_path: "/api/echo/extension.zip",
+          embedded_available: true,
+          embedded_sha256: "cafebabe".repeat(8),
+          install_dir: "~/.pocketcontext/extensions/pocketcontext-echo",
+          update_available: false,
+        }}
+      />,
+    );
+    expect(screen.getByText("dev")).toBeTruthy();
+    const embeddedBtn = screen.getByRole("button", { name: "Download .zip" });
+    fireEvent.click(embeddedBtn);
+    await waitFor(() => {
+      expect(dlSpy).toHaveBeenCalledWith("pocketcontext-echo-extension-dev.zip");
+    });
   });
 });

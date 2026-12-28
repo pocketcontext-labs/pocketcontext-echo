@@ -44,9 +44,11 @@ import {
   type GlobalSearchResponse,
   type ImportChatResponse,
   type StatsOverview,
+  type WorkspaceInfo,
 } from "./api";
 import BackupRestoreModal from "./BackupRestoreModal";
 import Brand from "./Brand";
+import ExtensionSetupCard from "./ExtensionSetupCard";
 import GlobalSearchView, { HighlightedText } from "./GlobalSearchView";
 import Help from "./Help";
 import { helpContent, guideTopicFromHash, type HelpTopic } from "./helpContent";
@@ -603,6 +605,7 @@ export default function App() {
   const [importResult, setImportResult] = useState<ImportChatResponse | null>(null);
 
   // Chrome & MCP state
+  const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceInfo | null>(null);
   const [tokens, setTokens] = useState<EchoTokenMeta[]>([]);
   const [newTokenLabel, setNewTokenLabel] = useState("");
   const [mintedToken, setMintedToken] = useState<{ label: string; value: string } | null>(null);
@@ -899,14 +902,25 @@ export default function App() {
     setMessages(data.messages || []);
   }, [messageQuery]);
 
+  const loadWorkspaceInfo = useCallback(async () => {
+    const info = await api.read<WorkspaceInfo>("workspace.info");
+    if (info && typeof info === "object") {
+      setWorkspaceInfo(info);
+    }
+  }, []);
+
   const loadConnect = useCallback(async () => {
-    const [tokData, setData] = await Promise.all([
+    const [tokData, setData, wsInfo] = await Promise.all([
       api.read<{ tokens: EchoTokenMeta[] }>("token.list"),
       api.read<{ mcp_redirect_exceptions: string[] }>("settings.get"),
+      api.read<WorkspaceInfo>("workspace.info").catch(() => null),
     ]);
     setBannerError("");
     setTokens(tokData.tokens || []);
     setRedirectExceptionsText((setData.mcp_redirect_exceptions || []).join("\n"));
+    if (wsInfo && typeof wsInfo === "object") {
+      setWorkspaceInfo(wsInfo);
+    }
   }, []);
 
   const loadActiveTab = useCallback(async () => {
@@ -919,6 +933,11 @@ export default function App() {
       setBannerError(errorMessage(err));
     }
   }, [signedIn, tab, loadOverview, loadConnect]);
+
+  useEffect(() => {
+    if (!signedIn) return;
+    void loadWorkspaceInfo().catch(() => {});
+  }, [signedIn, loadWorkspaceInfo]);
 
   useEffect(() => {
     if (!signedIn) return;
@@ -1474,6 +1493,8 @@ export default function App() {
       <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-0.5" aria-label="Primary navigation">
         {navItems.map(({ id, label, icon: Icon }) => {
           const active = tab === id;
+          const hasExtUpdate =
+            id === "connect" && Boolean(workspaceInfo?.extension?.update_available);
           return (
             <a
               key={id}
@@ -1487,7 +1508,15 @@ export default function App() {
               }`}
             >
               <Icon className="h-4 w-4 shrink-0" />
-              <span className="truncate">{label}</span>
+              <span className="truncate flex-1">{label}</span>
+              {hasExtUpdate && (
+                <span
+                  className="pc-chip pc-chip--warn text-[10px] px-1.5 py-0.5 shrink-0"
+                  title="Chrome extension update available"
+                >
+                  Update
+                </span>
+              )}
             </a>
           );
         })}
@@ -3305,32 +3334,7 @@ export default function App() {
             </section>
 
             {/* Chrome Extension Setup */}
-            <section className="pc-card p-6 space-y-3">
-              <h2 className="text-base font-semibold m-0 inline-flex items-center">
-                Passive Chrome Extension Setup
-                <Help topic="autopilot" />
-              </h2>
-              <ol className="text-sm text-[var(--pc-text-muted)] space-y-2 pl-5 m-0 leading-relaxed">
-                <li>
-                  Build the extension (<code>make ext</code>) and open{" "}
-                  <code>chrome://extensions</code> with <strong>Developer mode</strong> enabled.
-                </li>
-                <li>
-                  Click <strong>Load unpacked</strong> and select the <code>extension/dist</code>{" "}
-                  folder.
-                </li>
-                <li>
-                  Click the PocketContext Echo icon, paste your Server URL (<code>{origin}</code>)
-                  and an active <code>echo_ing_…</code> token, then click{" "}
-                  <strong>Test connection</strong>.
-                </li>
-                <li>
-                  Use <code>https://web.whatsapp.com</code> normally for 100% passive capture, or
-                  start read-only <strong>Autopilot</strong> (Start / Stop, full speed) from the
-                  extension popup with unread-chat protection and automatic circuit breakers.
-                </li>
-              </ol>
-            </section>
+            <ExtensionSetupCard info={workspaceInfo?.extension} origin={origin} />
           </div>
         )}
 
@@ -3542,6 +3546,7 @@ export default function App() {
           setContactDetail(null);
           setQuickSearchRes(null);
           void loadOverview().catch(() => {});
+          void loadWorkspaceInfo().catch(() => {});
           if (tab === "chats") void loadChats().catch(() => {});
           else if (tab === "contacts") void loadContacts().catch(() => {});
           else if (tab === "messages") void loadMessages().catch(() => {});

@@ -173,6 +173,7 @@ func opWorkspaceInfo(app core.App) (any, error) {
 		"stats":        stats,
 		"read_ops":     ReadOps(),
 		"write_ops":    WriteOps(),
+		"extension":    ExtensionMetadata(app),
 		"portable_backup": map[string]any{
 			"format":       "drop-backup/v1",
 			"backup_path":  "/api/echo/portable-backup",

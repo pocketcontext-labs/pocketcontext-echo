@@ -1,5 +1,5 @@
 import PocketBase, { LocalAuthStore } from "pocketbase";
-import { retryReadFetch } from "./kit";
+import { retryReadFetch, type ExtensionSetupInfo } from "./kit";
 
 const STORAGE_KEY = "pocketcontext.echo.reader.auth";
 const LOCAL_EMAIL = "account@local.invalid";
@@ -247,6 +247,23 @@ export interface ImportChatResponse {
   };
 }
 
+export interface WorkspaceInfo {
+  app: string;
+  display_name: string;
+  version: string;
+  commit?: string;
+  stats?: StatsOverview;
+  read_ops?: string[];
+  write_ops?: string[];
+  extension?: ExtensionSetupInfo;
+  portable_backup?: {
+    format: string;
+    backup_path: string;
+    restore_path: string;
+    max_bytes: number;
+  };
+}
+
 export interface PortableRestoreResult {
   ok: boolean;
   app: string;
@@ -437,6 +454,27 @@ export const api = {
     const a = document.createElement("a");
     a.href = url;
     a.download = `pocketcontext-echo-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  async downloadExtensionZip(filename?: string): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (pb.authStore.token) headers["Authorization"] = pb.authStore.token;
+    const resp = await fetch("/api/echo/extension.zip", { headers, credentials: "same-origin" });
+    if (!resp.ok) {
+      if (resp.status === 401) {
+        pb.authStore.clear();
+      }
+      throw new Error(`Extension download failed (HTTP ${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || "pocketcontext-echo-extension.zip";
     document.body.appendChild(a);
     a.click();
     a.remove();
