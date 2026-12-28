@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   Activity,
   ArrowLeft,
+  ArrowUpRight,
+  BookOpen,
   Check,
   Chrome,
   Copy,
@@ -17,6 +19,7 @@ import {
   PanelLeft,
   Phone,
   Plus,
+  RotateCcw,
   Search,
   Shield,
   StickyNote,
@@ -40,11 +43,15 @@ import {
   type StatsOverview,
 } from "./api";
 import Brand from "./Brand";
+import Help from "./Help";
+import { helpContent, guideTopicFromHash, type HelpTopic } from "./helpContent";
+import { showAllHelp } from "./helpPrefs";
+import { helpIds, PageExplainer } from "./HideHelp";
 import SignIn from "./SignIn";
 import { isSigninHash, oauthTargetFromHash } from "./oauthReturn";
 import { useColorScheme } from "./theme";
 
-type TabId = "overview" | "chats" | "contacts" | "messages" | "export" | "connect" | "open-wa";
+type TabId = "overview" | "chats" | "contacts" | "messages" | "export" | "connect" | "guide" | "open-wa";
 type ChatFilterType = "all" | "dm" | "group" | "archived";
 type MemberRoleFilter = "all" | "admin" | "active" | "dm";
 type SearchIndex = "messages" | "chats" | "contacts";
@@ -65,6 +72,7 @@ interface AppRoute {
   searchQuery: string;
   openWaType: string;
   openWaId: string;
+  guideTopic: HelpTopic | null;
 }
 
 function parseRouteFromHash(hash: string): AppRoute {
@@ -99,12 +107,18 @@ function parseRouteFromHash(hash: string): AppRoute {
     searchQuery: "",
     openWaType: "",
     openWaId: "",
+    guideTopic: null,
   };
 
   if (head === "open-wa") {
     base.tab = "open-wa";
     base.openWaType = safeDecode(segments[1]).toLowerCase();
     base.openWaId = safeDecode(segments[2]);
+    return base;
+  }
+  if (head === "guide") {
+    base.tab = "guide";
+    base.guideTopic = guideTopicFromHash(hash);
     return base;
   }
 
@@ -595,6 +609,7 @@ export default function App() {
     url?: string;
     error?: string;
   }>({ status: "queueing" });
+  const [helpResetNotice, setHelpResetNotice] = useState(false);
 
   const selectedChatId = route.tab === "chats" ? route.chatId || chats[0]?.id || "" : "";
 
@@ -840,6 +855,16 @@ export default function App() {
       cancelled = true;
     };
   }, [signedIn, route.tab, route.messageId, replaceHash]);
+
+  // Smooth-scroll to the focused topic card when opening #/guide?topic=<topic>.
+  useEffect(() => {
+    if (!signedIn || route.tab !== "guide" || !route.guideTopic) return;
+    const t = window.setTimeout(() => {
+      const el = document.getElementById(`guide-${route.guideTopic}`);
+      el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [signedIn, route.tab, route.guideTopic]);
 
   // Execute #/open-wa/<resourceType>/<resourceId>: enqueue priority mirror refresh in Echo backend,
   // then immediately redirect to WhatsApp Web so the Chrome extension auto-pulls fresh data on boot.
@@ -1181,12 +1206,38 @@ export default function App() {
     { id: "messages", label: "Messages", icon: MessageSquare },
     { id: "export", label: "Chat Export", icon: Upload },
     { id: "connect", label: "Chrome & MCP", icon: Chrome },
+    { id: "guide", label: "Guide", icon: BookOpen },
   ];
 
   const currentLabel =
     tab === "open-wa"
       ? "Open in WhatsApp"
       : navItems.find((n) => n.id === tab)?.label || "Overview";
+
+  const currentHelpTopic: HelpTopic | null = (() => {
+    switch (tab) {
+      case "overview":
+        return "overview";
+      case "chats":
+        if (route.chatSubView === "members") return "group_members";
+        if (chatFilterType === "archived") return "archived_chats";
+        return "chats";
+      case "contacts":
+        return "contacts";
+      case "messages":
+        return "messages";
+      case "export":
+        return "export";
+      case "connect":
+        return "connect";
+      case "open-wa":
+        return "whatsapp_refresh";
+      case "guide":
+        return null;
+      default:
+        return "overview";
+    }
+  })();
 
   const sidebarContent = (isDrawer: boolean) => (
     <div className="flex flex-col h-full">
@@ -1358,6 +1409,7 @@ export default function App() {
               ) : (
                 <strong className="font-semibold text-[var(--pc-text)] truncate">{currentLabel}</strong>
               )}
+              {currentHelpTopic && <Help topic={currentHelpTopic} />}
             </nav>
           </div>
         </header>
@@ -1442,6 +1494,7 @@ export default function App() {
         {/* OVERVIEW TAB */}
         {tab === "overview" && (
           <div className="space-y-6">
+            <PageExplainer id={helpIds.page("overview")} topic="overview" />
             <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <a
                 href="#/messages"
@@ -1497,7 +1550,10 @@ export default function App() {
             <section className="pc-card p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-semibold m-0">Full-Text Search (FTS5)</h2>
+                  <h2 className="text-base font-semibold m-0 inline-flex items-center">
+                    Full-Text Search (FTS5)
+                    <Help topic="search" />
+                  </h2>
                   <p className="text-xs text-[var(--pc-text-muted)] m-0 mt-0.5">
                     Instant local search across captured messages, chats, and contacts.
                   </p>
@@ -1611,7 +1667,10 @@ export default function App() {
             {/* Recent Capture Batches */}
             <section className="pc-card p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-semibold m-0">Recent Capture Batches</h2>
+                <h2 className="text-base font-semibold m-0 inline-flex items-center">
+                  Recent Capture Batches
+                  <Help topic="ingest_runs" />
+                </h2>
                 <a
                   href="#/connect"
                   className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
@@ -1670,6 +1729,7 @@ export default function App() {
         {/* GROUP MEMBERS DIRECTORY PAGE (#/chats/<id>/members) */}
         {tab === "chats" && route.chatSubView === "members" && (
           <div className="space-y-5">
+            <PageExplainer id={helpIds.page("group_members")} topic="group_members" />
             <div className="pc-card p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="flex items-center gap-3.5 min-w-0">
@@ -1714,16 +1774,19 @@ export default function App() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <a
-                    href={buildOpenWaHref("members", route.chatId)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="pc-btn pc-btn--primary pc-btn--sm no-underline"
-                    title="Open group in WhatsApp Web and queue an automatic members & chat refresh"
-                  >
-                    <ExternalLink size={14} />
-                    Open in WhatsApp
-                  </a>
+                  <div className="inline-flex items-center">
+                    <a
+                      href={buildOpenWaHref("members", route.chatId)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="pc-btn pc-btn--primary pc-btn--sm no-underline"
+                      title="Open group in WhatsApp Web and queue an automatic members & chat refresh"
+                    >
+                      <ExternalLink size={14} />
+                      Open in WhatsApp
+                    </a>
+                    <Help topic="whatsapp_refresh" />
+                  </div>
                   <a
                     href={buildChatHref(route.chatId)}
                     className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
@@ -1925,6 +1988,13 @@ export default function App() {
 
         {/* CHATS TAB (Unified WhatsApp-style Split Master-Detail) */}
         {tab === "chats" && route.chatSubView === "thread" && (
+          <div className="space-y-3">
+          {chats.length === 0 && !chatQuery.trim() && (
+            <PageExplainer
+              id={helpIds.page(chatFilterType === "archived" ? "archived_chats" : "chats")}
+              topic={chatFilterType === "archived" ? "archived_chats" : "chats"}
+            />
+          )}
           <div className="pc-card overflow-hidden flex flex-col lg:flex-row h-[calc(100dvh-6.25rem)] min-h-[520px]">
             {/* Master List */}
             <aside className="w-full lg:w-[340px] xl:w-[360px] shrink-0 border-b lg:border-b-0 lg:border-r border-[var(--pc-border)] flex flex-col max-h-[38dvh] lg:max-h-none bg-[var(--pc-surface)]">
@@ -2103,16 +2173,19 @@ export default function App() {
                         </div>
                       </button>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <a
-                          href={selectedChat.refresh_path || buildOpenWaHref("chat", selectedChat.id)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
-                          title="Open this chat in WhatsApp Web and automatically refresh the mirror"
-                        >
-                          <ExternalLink size={14} />
-                          <span className="hidden sm:inline">WhatsApp</span>
-                        </a>
+                        <div className="inline-flex items-center">
+                          <a
+                            href={selectedChat.refresh_path || buildOpenWaHref("chat", selectedChat.id)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="pc-btn pc-btn--secondary pc-btn--sm no-underline"
+                            title="Open this chat in WhatsApp Web and automatically refresh the mirror"
+                          >
+                            <ExternalLink size={14} />
+                            <span className="hidden sm:inline">WhatsApp</span>
+                          </a>
+                          <Help topic="whatsapp_refresh" />
+                        </div>
                         {selectedChat.chat_type === "group" && (
                           <a
                             href={buildChatMembersHref(selectedChat.id)}
@@ -2421,14 +2494,19 @@ export default function App() {
               })()}
             </section>
           </div>
+          </div>
         )}
 
         {/* CONTACTS TAB */}
         {tab === "contacts" && (
           <div className="space-y-4">
+            <PageExplainer id={helpIds.page("contacts")} topic="contacts" />
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h1 className="text-lg font-semibold m-0">Contacts</h1>
+                <h1 className="text-lg font-semibold m-0 inline-flex items-center">
+                  Contacts
+                  <Help topic="contacts" />
+                </h1>
                 <p className="text-xs text-[var(--pc-text-muted)] m-0">
                   Captured WhatsApp contacts, phone numbers, bios, and your private annotations.
                 </p>
@@ -2505,9 +2583,13 @@ export default function App() {
         {/* MESSAGES TAB */}
         {tab === "messages" && (
           <div className="space-y-4">
+            <PageExplainer id={helpIds.page("messages")} topic="messages" />
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h1 className="text-lg font-semibold m-0">Messages</h1>
+                <h1 className="text-lg font-semibold m-0 inline-flex items-center">
+                  Messages
+                  <Help topic="messages" />
+                </h1>
                 <p className="text-xs text-[var(--pc-text-muted)] m-0">
                   Chronological stream across all captured WhatsApp chats.
                 </p>
@@ -2598,10 +2680,15 @@ export default function App() {
 
         {/* CHAT EXPORT TAB */}
         {tab === "export" && (
+          <div className="space-y-5">
+            <PageExplainer id={helpIds.page("export")} topic="export" />
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <section className="lg:col-span-7 pc-card p-6 space-y-5">
               <div>
-                <h1 className="text-lg font-semibold m-0">Import Official WhatsApp Chat Export</h1>
+                <h1 className="text-lg font-semibold m-0 inline-flex items-center">
+                  Import Official WhatsApp Chat Export
+                  <Help topic="export" />
+                </h1>
                 <p className="text-xs text-[var(--pc-text-muted)] m-0 mt-1">
                   Upload a <code>.txt</code> file exported from WhatsApp (iOS or Android). Imports
                   merge idempotently into existing chats and deduplicate against DOM captures.
@@ -2703,16 +2790,21 @@ export default function App() {
               </ol>
             </aside>
           </div>
+          </div>
         )}
 
         {/* CHROME & MCP TAB */}
         {tab === "connect" && (
           <div className="space-y-5">
+            <PageExplainer id={helpIds.page("connect")} topic="connect" />
             {/* MCP Endpoint */}
             <section className="pc-card p-6 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-semibold m-0">Remote MCP Server</h2>
+                  <h2 className="text-base font-semibold m-0 inline-flex items-center">
+                    Remote MCP Server
+                    <Help topic="mcp" />
+                  </h2>
                   <p className="text-xs text-[var(--pc-text-muted)] m-0 mt-1">
                     Connect Claude, Cursor, ChatGPT, or any MCP-compatible assistant to search and
                     query your WhatsApp archive using OAuth.
@@ -2760,7 +2852,10 @@ export default function App() {
             {/* Ingest Tokens */}
             <section className="pc-card p-6 space-y-4">
               <div>
-                <h2 className="text-base font-semibold m-0">Write-Only Chrome Ingest Tokens</h2>
+                <h2 className="text-base font-semibold m-0 inline-flex items-center">
+                  Write-Only Chrome Ingest Tokens
+                  <Help topic="ingest_tokens" />
+                </h2>
                 <p className="text-xs text-[var(--pc-text-muted)] m-0 mt-1">
                   Tokens (<code>echo_ing_…</code>) can only push passive captures to{" "}
                   <code>/api/ingest/batch</code>, test <code>/api/ingest/ping</code>, and fetch
@@ -2866,7 +2961,10 @@ export default function App() {
 
             {/* Chrome Extension Setup */}
             <section className="pc-card p-6 space-y-3">
-              <h2 className="text-base font-semibold m-0">Passive Chrome Extension Setup</h2>
+              <h2 className="text-base font-semibold m-0 inline-flex items-center">
+                Passive Chrome Extension Setup
+                <Help topic="autopilot" />
+              </h2>
               <ol className="text-sm text-[var(--pc-text-muted)] space-y-2 pl-5 m-0 leading-relaxed">
                 <li>
                   Build the extension (<code>make ext</code>) and open{" "}
@@ -2890,6 +2988,198 @@ export default function App() {
             </section>
           </div>
         )}
+
+        {/* GUIDE TAB (Stock PocketContext Plain-Language Help Reference) */}
+        {tab === "guide" && (() => {
+          const focusTopic = route.guideTopic;
+          const quickSteps = [
+            {
+              step: "1",
+              title: "Connect Chrome once",
+              detail:
+                "Open Chrome & MCP, create a write-only Ingest Token, and paste your Server URL + token into the Echo Chrome extension.",
+              href: "#/connect",
+              cta: "Chrome & MCP",
+            },
+            {
+              step: "2",
+              title: "Browse or run Autopilot",
+              detail:
+                "Use WhatsApp Web normally for automatic passive capture—or click Chats, Archived, or This chat in the extension to catch up fast.",
+              href: "#/chats",
+              cta: "Open Chats",
+            },
+            {
+              step: "3",
+              title: "Search & refresh anytime",
+              detail:
+                "Find any message, contact, or group member instantly. If you ever want fresh data, click any WhatsApp link to auto-refresh.",
+              href: "#/",
+              cta: "Overview & Search",
+            },
+            {
+              step: "4",
+              title: "Connect AI or back up",
+              detail:
+                "Copy your MCP URL into Claude, ChatGPT, or Cursor to ask questions over your history, or click Backup anytime for a clean ZIP.",
+              href: "#/connect",
+              cta: "AI Setup",
+            },
+          ];
+          const groups: Array<{
+            id: "workspace" | "whatsapp" | "setup";
+            title: string;
+            subtitle: string;
+          }> = [
+            {
+              id: "workspace",
+              title: "Workspace, Search & Contacts",
+              subtitle:
+                "Where everything lives in Echo and how to search messages, inspect contacts, and keep private notes.",
+            },
+            {
+              id: "whatsapp",
+              title: "WhatsApp Mirror, Autopilot & Live Refresh",
+              subtitle:
+                "How Echo mirrors your chats, archived conversations, group members, and triggers instant refreshes on WhatsApp Web.",
+            },
+            {
+              id: "setup",
+              title: "Setup, .txt Exports, AI Assistants & Backups",
+              subtitle:
+                "Connecting Chrome, importing official phone chat exports, using Remote MCP, and saving portable backups.",
+            },
+          ];
+          return (
+            <div className="space-y-6">
+              <div className="pc-card p-5 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 max-w-2xl">
+                  <div className="flex items-center gap-2 text-base font-semibold text-[var(--pc-text)]">
+                    <BookOpen className="h-4 w-4 text-[var(--pc-accent)]" />
+                    PocketContext Echo Guide
+                  </div>
+                  <p className="text-xs sm:text-sm text-[var(--pc-text-muted)] m-0 leading-relaxed">
+                    Plain-language guide to every page, button, and workflow—no technical background
+                    needed. Click any <strong>?</strong> button anywhere in Echo (including the top
+                    bar) to see where you are and what to do next.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {helpResetNotice && (
+                    <span className="text-xs text-[var(--pc-accent)] font-medium">
+                      Help tips restored
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      showAllHelp();
+                      setHelpResetNotice(true);
+                      window.setTimeout(() => setHelpResetNotice(false), 2400);
+                    }}
+                    className="pc-btn pc-btn--secondary pc-btn--sm"
+                  >
+                    <RotateCcw size={13} />
+                    Show all help tips again
+                  </button>
+                </div>
+              </div>
+
+              <section className="space-y-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--pc-text)] m-0">
+                    How Echo works in 4 simple steps
+                  </h2>
+                  <p className="text-xs text-[var(--pc-text-muted)] mt-0.5 m-0">
+                    New here? Follow these steps once and your WhatsApp archive stays searchable
+                    automatically.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {quickSteps.map((s) => (
+                    <div key={s.step} className="pc-card p-4 flex flex-col justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[var(--pc-accent-soft)] text-[var(--pc-accent)] text-xs font-semibold">
+                          {s.step}
+                        </span>
+                        <h3 className="text-sm font-semibold text-[var(--pc-text)] m-0">
+                          {s.title}
+                        </h3>
+                        <p className="text-xs text-[var(--pc-text-muted)] leading-relaxed m-0">
+                          {s.detail}
+                        </p>
+                      </div>
+                      <a
+                        href={s.href}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[var(--pc-accent)] hover:underline no-underline w-fit"
+                      >
+                        {s.cta}
+                        <ArrowUpRight size={12} aria-hidden="true" />
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {groups.map((grp) => {
+                const entries = (
+                  Object.entries(helpContent) as Array<
+                    [HelpTopic, (typeof helpContent)[HelpTopic]]
+                  >
+                ).filter(([, entry]) => entry.section === grp.id);
+                return (
+                  <section key={grp.id} className="space-y-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-[var(--pc-text)] m-0">
+                        {grp.title}
+                      </h2>
+                      <p className="text-xs text-[var(--pc-text-muted)] mt-0.5 m-0">
+                        {grp.subtitle}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {entries.map(([key, entry]) => {
+                        const highlighted = focusTopic === key;
+                        return (
+                          <article
+                            key={key}
+                            id={`guide-${key}`}
+                            className={`pc-card p-4 flex flex-col justify-between gap-2.5 transition-colors ${
+                              highlighted
+                                ? "border-[var(--pc-accent)] ring-2 ring-[var(--pc-accent)]/20 bg-[var(--pc-accent-soft)]/25"
+                                : ""
+                            }`}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="text-sm font-semibold text-[var(--pc-text)]">
+                                {entry.name}
+                              </div>
+                              <p className="text-xs text-[var(--pc-text)] leading-relaxed m-0">
+                                {entry.what}
+                              </p>
+                              <p className="text-xs text-[var(--pc-text-muted)] leading-relaxed m-0">
+                                {entry.action}
+                              </p>
+                            </div>
+                            {entry.href && (
+                              <a
+                                href={entry.href}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--pc-accent)] hover:underline no-underline w-fit"
+                              >
+                                {entry.hrefLabel || "Open"}
+                                <ArrowUpRight size={12} aria-hidden="true" />
+                              </a>
+                            )}
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          );
+        })()}
           </div>
         </main>
       </div>

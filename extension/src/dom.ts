@@ -1427,7 +1427,7 @@ function extractActiveChat(
       sent_at: sentAt || undefined,
       sent_precision: sentPrecision || undefined,
       is_from_me: isFromMe,
-      source: "whatsapp_dom",
+      source: "extension",
     });
   }
 
@@ -1755,7 +1755,7 @@ export function extractWhatsAppFromDOM(
         ? "archived_list"
         : "chat_list";
   const batch: IngestBatchPayload = {
-    source: "whatsapp_dom",
+    source: "extension",
     surface,
     page_url: pageUrl,
     contacts,

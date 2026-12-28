@@ -53,7 +53,7 @@ func TestChatMergeWithoutSplittingAndPreviewOrdering(t *testing.T) {
 
 	// 2. Later arrive via active DOM with JID + older message + same title.
 	res2, err := IngestBatch(app, IngestBatchRequest{
-		Source:  "whatsapp_dom",
+		Source:  "extension",
 		Surface: "active_chat",
 		Messages: []IngestMessage{
 			{
@@ -128,7 +128,7 @@ func TestMessageDeduplicationAcrossDOMAndExport(t *testing.T) {
 
 	// Ingest via DOM with minute precision and message_uid.
 	_, err := IngestBatch(app, IngestBatchRequest{
-		Source: "whatsapp_dom",
+		Source: "extension",
 		Messages: []IngestMessage{
 			{
 				ChatJID:       "393401234567@c.us",
@@ -367,7 +367,7 @@ func TestSidebarAuthoritativeHealingAndPoisonedMessageHealing(t *testing.T) {
 
 	// 1. Seed a poisoned audio message stamped with today's capture day + 20:26 UTC.
 	_, err := IngestBatch(app, IngestBatchRequest{
-		Source: "whatsapp_dom",
+		Source: "extension",
 		Messages: []IngestMessage{{
 			ChatJID:       "393401234567@c.us",
 			ChatTitle:     "Zio #blackberry",
@@ -384,7 +384,7 @@ func TestSidebarAuthoritativeHealingAndPoisonedMessageHealing(t *testing.T) {
 
 	// 2. Live sidebar update (list_order > 0) must heal the poisoned chat preview/date immediately.
 	_, err = IngestBatch(app, IngestBatchRequest{
-		Source: "whatsapp_dom",
+		Source: "extension",
 		Chats: []IngestChat{{
 			Title:              "Zio #blackberry",
 			ListOrder:          3,
@@ -405,7 +405,7 @@ func TestSidebarAuthoritativeHealingAndPoisonedMessageHealing(t *testing.T) {
 
 	// 3. Re-ingesting the audio with its true Oct 30 date heals the poisoned record in place without duplicates.
 	_, err = IngestBatch(app, IngestBatchRequest{
-		Source: "whatsapp_dom",
+		Source: "extension",
 		Messages: []IngestMessage{{
 			ChatJID:       "393401234567@c.us",
 			ChatTitle:     "Zio #blackberry",
@@ -437,7 +437,7 @@ func TestChatMembersIngestAndMerge(t *testing.T) {
 
 	// Seed a 1:1 DM with Aemal Sayer + a group chat + messages + scraped drawer members.
 	_, err := IngestBatch(app, IngestBatchRequest{
-		Source: "whatsapp_dom",
+		Source: "extension",
 		Chats: []IngestChat{
 			{
 				JID:      "491751112233@c.us",
@@ -503,7 +503,7 @@ func TestChatMembersIngestAndMerge(t *testing.T) {
 func TestRefreshBacklogQueueAndComplete(t *testing.T) {
 	app := newTestApp(t)
 	_, err := IngestBatch(app, IngestBatchRequest{
-		Source: "whatsapp_dom",
+		Source: "extension",
 		Chats: []IngestChat{{
 			JID:      "393401234567@c.us",
 			ChatType: "dm",
@@ -544,7 +544,7 @@ func TestRefreshBacklogQueueAndComplete(t *testing.T) {
 
 	// Completing via IngestBatch removes it from backlog.
 	_, err = IngestBatch(app, IngestBatchRequest{
-		Source:             "whatsapp_dom",
+		Source:             "extension",
 		RefreshCompletedID: res.Job.ID,
 	})
 	if err != nil {

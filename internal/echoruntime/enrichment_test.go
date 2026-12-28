@@ -32,7 +32,7 @@ func TestEnrichmentQueuePrioritizationAndPIISafety(t *testing.T) {
 
 	archivedTrue := true
 	_, err := IngestBatch(app, IngestBatchRequest{
-		Source: "whatsapp_dom",
+		Source: "extension",
 		Contacts: []IngestContact{
 			{
 				JID:      "393401111111@c.us",
@@ -217,7 +217,7 @@ func TestChatVisualOrderAndAvatarValidation(t *testing.T) {
 	}
 
 	_, err := IngestBatch(app, IngestBatchRequest{
-		Source: "whatsapp_dom",
+		Source: "extension",
 		Chats: []IngestChat{
 			{Title: "Third Row", ListOrder: 145, AvatarData: invalidSVG},
 			{Title: "First Row", ListOrder: 1, AvatarData: validWebP},
@@ -250,7 +250,7 @@ func TestChatVisualOrderAndAvatarValidation(t *testing.T) {
 	largeAvatar := "data:image/webp;base64," + strings.Repeat("AAAA", 2500) // ~10 KiB
 	largeThumb := "data:image/webp;base64," + strings.Repeat("BBBB", 6000)  // ~24 KiB
 	if _, err := IngestBatch(app, IngestBatchRequest{
-		Source: "whatsapp_dom",
+		Source: "extension",
 		Chats: []IngestChat{
 			{Title: "Photo Chat", AvatarData: largeAvatar},
 		},

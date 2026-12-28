@@ -621,7 +621,7 @@ async function markRefreshCompletedOnServer(jobId: string): Promise<void> {
         "X-Echo-Ingest-Token": cfg.ingestToken,
       },
       body: JSON.stringify({
-        source: "whatsapp_dom",
+        source: "extension",
         surface: "priority_refresh",
         page_url: "https://web.whatsapp.com/",
         refresh_completed_id: jobId,

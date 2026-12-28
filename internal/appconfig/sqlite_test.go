@@ -125,7 +125,7 @@ func TestSQLReaderDeniesSQLiteInternalsAndSecrets(t *testing.T) {
 		INSERT INTO echo_settings VALUES ('set000000000001','mcp_redirect_exceptions','[]','2026-01-01');
 		INSERT INTO contacts VALUES ('cnt000000000001','jid:393401234567@c.us','393401234567@c.us','+39 340 123 4567','Ada Lovelace','Ada','Analytical engine','','2026-01-01','2026-01-01','2026-01-01','2026-01-01');
 		INSERT INTO chats VALUES ('cht000000000001','jid:393401234567@c.us','jid:393401234567@c.us','393401234567@c.us','dm',0,1,'Ada Lovelace','','','2026-01-01T10:00:00Z','Hello Echo',12,'','2026-01-01','2026-01-01','2026-01-01','2026-01-01');
-		INSERT INTO messages VALUES ('msg000000000001','uid:true_393401234567@c.us_ABC','cht000000000001','true_393401234567@c.us_ABC','cnt000000000001','Ada Lovelace','Hello Echo','','','','2026-01-01T10:00:00Z','second',0,'whatsapp_dom','2026-01-01','2026-01-01','2026-01-01','2026-01-01');
+		INSERT INTO messages VALUES ('msg000000000001','uid:true_393401234567@c.us_ABC','cht000000000001','true_393401234567@c.us_ABC','cnt000000000001','Ada Lovelace','Hello Echo','','','','2026-01-01T10:00:00Z','second',0,'extension','2026-01-01','2026-01-01','2026-01-01','2026-01-01');
 		INSERT INTO messages_fts(sender_name, body) SELECT sender_name, body FROM messages;`); err != nil {
 		t.Fatal(err)
 	}

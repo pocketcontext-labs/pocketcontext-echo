@@ -85,6 +85,14 @@ type IngestBatchResult struct {
 
 const maxBatchItems = 5000
 
+func normalizeIngestSource(raw string) string {
+	s := truncateText(raw, 64)
+	if s == "" || s == "whatsapp_dom" {
+		return "extension"
+	}
+	return s
+}
+
 // IngestBatch upserts contacts, chats, and messages idempotently in one transaction
 // and appends an audit row to ingest_runs.
 func IngestBatch(app core.App, req IngestBatchRequest) (IngestBatchResult, error) {
@@ -93,10 +101,7 @@ func IngestBatch(app core.App, req IngestBatchRequest) (IngestBatchResult, error
 		return IngestBatchResult{}, errors.New("ingest batch exceeds 5000 items; split into smaller chunks")
 	}
 
-	source := truncateText(req.Source, 64)
-	if source == "" {
-		source = "whatsapp_dom"
-	}
+	source := normalizeIngestSource(req.Source)
 	surface := truncateText(req.Surface, 64)
 	if surface == "" {
 		surface = "web_whatsapp"
@@ -250,7 +255,7 @@ func IngestBatch(app core.App, req IngestBatchRequest) (IngestBatchResult, error
 			}
 
 			msgSource := truncateText(in.Source, 64)
-			if msgSource == "" {
+			if msgSource == "" || msgSource == "whatsapp_dom" {
 				msgSource = source
 			}
 			sentAt, parsedPrec := NormalizeTimestamp(in.SentAt)
@@ -969,7 +974,7 @@ func pruneImpossiblePostSidebarGhosts(tx core.App, chatID, sidebarLastAt string)
 	cutoff := sbTime.Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	cands, err := tx.FindRecordsByFilter(
 		"messages",
-		"chat_id = {:cid} && source = 'whatsapp_dom' && sent_at > {:cut}",
+		"chat_id = {:cid} && (source = 'extension' || source = 'whatsapp_dom') && sent_at > {:cut}",
 		"-sent_at",
 		100,
 		0,

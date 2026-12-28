@@ -34,6 +34,17 @@ func init() {
 	core.AppMigrations.Register(migrate1810900700EchoCleanCallSVGLabels, func(app core.App) error {
 		return errors.New("Echo schema rollback requires a deliberate backup restore.")
 	}, "1810900700_echo_clean_call_svg_labels.js")
+	core.AppMigrations.Register(migrate1810900800EchoNormalizeExtensionSource, func(app core.App) error {
+		return errors.New("Echo schema rollback requires a deliberate backup restore.")
+	}, "1810900800_echo_normalize_extension_source.js")
+}
+
+// migrate1810900800EchoNormalizeExtensionSource aligns legacy "whatsapp_dom"
+// source labels to "extension" across ingest_runs and messages (matching Pulse & Wire).
+func migrate1810900800EchoNormalizeExtensionSource(app core.App) error {
+	_, _ = app.DB().NewQuery("UPDATE ingest_runs SET source = 'extension' WHERE source = 'whatsapp_dom'").Execute()
+	_, _ = app.DB().NewQuery("UPDATE messages SET source = 'extension' WHERE source = 'whatsapp_dom'").Execute()
+	return nil
 }
 
 // migrate1810900700EchoCleanCallSVGLabels strips accidentally captured SVG <title>
