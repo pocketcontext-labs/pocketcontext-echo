@@ -3,6 +3,7 @@ import {
   defaultAutopilotState,
   sanitizeAutopilotConfig,
   selectedKindsList,
+  tabsMatchOrigin,
   type AutopilotConfig,
   type AutopilotScope,
   type AutopilotState,
@@ -647,12 +648,24 @@ function sendPriorityRefreshToTab(
   });
 }
 
+async function hasOpenEchoServerTab(serverUrl: string): Promise<boolean> {
+  if (!serverUrl) return false;
+  try {
+    const tabs = await chrome.tabs.query({});
+    return tabsMatchOrigin(tabs, serverUrl);
+  } catch {
+    return false;
+  }
+}
+
 function checkAndRunPendingRefreshes(tabId: number): Promise<void> {
   if (pendingRefreshPromise) return pendingRefreshPromise;
   const p = (async () => {
     const [cfg, apState] = await Promise.all([getConfig(), getAutopilotState()]);
     if (cfg.paused || !cfg.serverUrl || !cfg.ingestToken) return;
     if (apState.status === "running") return;
+    // Never wake a sleeping Drop VM just to check for pending refreshes when no Echo UI tab is open.
+    if (!(await hasOpenEchoServerTab(cfg.serverUrl))) return;
 
     const fetched = await fetchEnrichmentQueue(["chats"], 1);
     if (!fetched.ok || fetched.pendingRefreshes.length === 0) return;

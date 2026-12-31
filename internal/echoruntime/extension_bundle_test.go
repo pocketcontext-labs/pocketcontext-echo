@@ -107,16 +107,16 @@ func TestRecordExtensionVersionThrottleAndMetadata(t *testing.T) {
 		t.Fatalf("unexpected first status: %+v", st1)
 	}
 
-	// Same version 2 minutes later is throttled (seen_at stays unchanged).
-	curTime = baseTime.Add(2 * time.Minute)
+	// Same version 30 minutes later is throttled (< 1h throttle; seen_at stays unchanged).
+	curTime = baseTime.Add(30 * time.Minute)
 	RecordExtensionVersion(app, "0.6.1", "Work Chrome")
 	st2 := readExtensionClientStatus(app)
 	if st2.SeenAt != baseTime.Format(time.RFC3339) {
 		t.Fatalf("expected throttled write to preserve seen_at %s, got %s", baseTime.Format(time.RFC3339), st2.SeenAt)
 	}
 
-	// Same version 6 minutes later (> 5m throttle) updates seen_at.
-	curTime = baseTime.Add(6 * time.Minute)
+	// Same version 61 minutes later (> 1h throttle) updates seen_at.
+	curTime = baseTime.Add(61 * time.Minute)
 	RecordExtensionVersion(app, "0.6.1", "Work Chrome")
 	st3 := readExtensionClientStatus(app)
 	if st3.SeenAt != curTime.Format(time.RFC3339) {
@@ -290,5 +290,149 @@ func TestExtensionBundleRouteAuthServingAndMissing404(t *testing.T) {
 	var errBody map[string]any
 	if err := json.Unmarshal(missRec.Body.Bytes(), &errBody); err != nil || errBody["error"] == "" {
 		t.Fatalf("expected JSON error body on 404, got %q", missRec.Body.String())
+	}
+}
+
+func TestReadOnlyIngestRoutesPerformZeroSQLiteWritesAndPostThrottlesLastUsedAt(t *testing.T) {
+	app := newTestApp(t)
+
+	origExtNow := extensionNowFunc
+	origTokNow := ingestTokenNowFunc
+	t.Cleanup(func() {
+		extensionNowFunc = origExtNow
+		ingestTokenNowFunc = origTokNow
+	})
+
+	baseTime := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	curTime := baseTime
+	extensionNowFunc = func() time.Time { return curTime }
+	ingestTokenNowFunc = func() time.Time { return curTime }
+
+	meta, secret, err := CreateIngestToken(app, "Chrome Laptop")
+	if err != nil {
+		t.Fatalf("CreateIngestToken: %v", err)
+	}
+	// Pre-populate extension_client_status with version 0.7.1 (steady state).
+	RecordExtensionVersion(app, "0.7.1", "Chrome Laptop")
+	initialStatus := readExtensionClientStatus(app)
+	if initialStatus.Version != "0.7.1" || initialStatus.SeenAt != baseTime.Format(time.RFC3339) {
+		t.Fatalf("unexpected initial extension status: %+v", initialStatus)
+	}
+
+	mux := buildEchoTestMux(t, app)
+
+	// Track every SQLite record mutation through PocketBase hooks.
+	writeCount := 0
+	writesByCollection := map[string]int{}
+	recordWrite := func(e *core.RecordEvent) error {
+		writeCount++
+		if e.Record != nil && e.Record.Collection() != nil {
+			writesByCollection[e.Record.Collection().Name]++
+		}
+		return e.Next()
+	}
+	app.OnRecordCreate().BindFunc(recordWrite)
+	app.OnRecordUpdate().BindFunc(recordWrite)
+	app.OnRecordDelete().BindFunc(recordWrite)
+
+	// Advance clock well past the 1-hour throttle and hit GET/HEAD read-only ingest routes repeatedly.
+	curTime = baseTime.Add(3 * time.Hour)
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/ingest/ping"},
+		{http.MethodHead, "/api/ingest/ping"},
+		{http.MethodGet, "/api/ingest/enrichment-queue?kinds=chats&limit=1"},
+		{http.MethodHead, "/api/ingest/enrichment-queue?kinds=chats&limit=1"},
+		{http.MethodGet, "/api/ingest/enrichment-queue?kinds=chats&limit=1"},
+		{http.MethodGet, "/api/ingest/ping"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set(IngestTokenHeader, secret)
+		req.Header.Set(ExtensionVersionHeader, "0.7.1")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s returned %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	if writeCount != 0 {
+		t.Fatalf("expected 0 SQLite record writes across repeated read-only GET/HEAD ingest requests, got %d (%v)", writeCount, writesByCollection)
+	}
+	tokAfterRead, err := app.FindRecordById("ingest_tokens", meta.ID)
+	if err != nil {
+		t.Fatalf("FindRecordById ingest_tokens: %v", err)
+	}
+	if tokAfterRead.GetString("last_used_at") != "" {
+		t.Fatalf("expected last_used_at to remain untouched (empty) after GET/HEAD requests, got %q", tokAfterRead.GetString("last_used_at"))
+	}
+	statusAfterRead := readExtensionClientStatus(app)
+	if statusAfterRead.SeenAt != initialStatus.SeenAt {
+		t.Fatalf("expected extension_client_status.seen_at to remain %q after GET/HEAD requests, got %q", initialStatus.SeenAt, statusAfterRead.SeenAt)
+	}
+
+	// Verify POST /api/ingest/batch updates last_used_at once, then throttles for 1 hour.
+	postBatch := func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/ingest/batch", strings.NewReader(`{"source":"extension","chats":[],"contacts":[],"messages":[]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(IngestTokenHeader, secret)
+		req.Header.Set(ExtensionVersionHeader, "0.7.1")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/ingest/batch returned %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	postTime1 := baseTime.Add(3 * time.Hour)
+	curTime = postTime1
+	postBatch()
+
+	tokAfterPost1, err := app.FindRecordById("ingest_tokens", meta.ID)
+	if err != nil {
+		t.Fatalf("FindRecordById after first POST: %v", err)
+	}
+	if tokAfterPost1.GetString("last_used_at") != postTime1.Format(time.RFC3339) {
+		t.Fatalf("expected last_used_at=%s after first POST, got %q", postTime1.Format(time.RFC3339), tokAfterPost1.GetString("last_used_at"))
+	}
+	if st := readExtensionClientStatus(app); st.SeenAt != postTime1.Format(time.RFC3339) {
+		t.Fatalf("expected seen_at=%s after POST past 1h throttle, got %q", postTime1.Format(time.RFC3339), st.SeenAt)
+	}
+
+	// 30 minutes later: another POST must NOT write ingest_tokens or echo_settings.
+	writeCount = 0
+	writesByCollection = map[string]int{}
+	curTime = postTime1.Add(30 * time.Minute)
+	postBatch()
+	if writesByCollection["ingest_tokens"] != 0 || writesByCollection["echo_settings"] != 0 {
+		t.Fatalf("expected 0 writes to ingest_tokens/echo_settings within 1h throttle window, got %v", writesByCollection)
+	}
+	tokAfterPost2, err := app.FindRecordById("ingest_tokens", meta.ID)
+	if err != nil {
+		t.Fatalf("FindRecordById after throttled POST: %v", err)
+	}
+	if tokAfterPost2.GetString("last_used_at") != postTime1.Format(time.RFC3339) {
+		t.Fatalf("expected throttled POST to keep last_used_at=%s, got %q", postTime1.Format(time.RFC3339), tokAfterPost2.GetString("last_used_at"))
+	}
+
+	// 61 minutes later: POST updates last_used_at and seen_at again.
+	writesByCollection = map[string]int{}
+	postTime3 := postTime1.Add(61 * time.Minute)
+	curTime = postTime3
+	postBatch()
+	if writesByCollection["ingest_tokens"] != 1 || writesByCollection["echo_settings"] != 1 {
+		t.Fatalf("expected 1 write each to ingest_tokens and echo_settings after 1h throttle elapsed, got %v", writesByCollection)
+	}
+	tokAfterPost3, err := app.FindRecordById("ingest_tokens", meta.ID)
+	if err != nil {
+		t.Fatalf("FindRecordById after post-throttle POST: %v", err)
+	}
+	if tokAfterPost3.GetString("last_used_at") != postTime3.Format(time.RFC3339) {
+		t.Fatalf("expected last_used_at=%s after 1h throttle elapsed, got %q", postTime3.Format(time.RFC3339), tokAfterPost3.GetString("last_used_at"))
+	}
+	if st := readExtensionClientStatus(app); st.SeenAt != postTime3.Format(time.RFC3339) {
+		t.Fatalf("expected seen_at=%s after 1h throttle elapsed, got %q", postTime3.Format(time.RFC3339), st.SeenAt)
 	}
 }

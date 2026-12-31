@@ -217,11 +217,24 @@ func Register(app core.App, ctx appserver.RegisterContext) error {
 
 		// Write-only Chrome extension ingest health check (X-Echo-Ingest-Token only).
 		pingHandler := func(re *core.RequestEvent) error {
-			tokRec, err := AuthenticateIngestToken(app, re.Request.Header.Get(IngestTokenHeader))
+			readOnly := re.Request.Method == http.MethodGet || re.Request.Method == http.MethodHead
+			var (
+				tokRec *core.Record
+				err    error
+			)
+			if readOnly {
+				tokRec, err = AuthenticateIngestTokenReadOnly(app, re.Request.Header.Get(IngestTokenHeader))
+			} else {
+				tokRec, err = AuthenticateIngestToken(app, re.Request.Header.Get(IngestTokenHeader))
+			}
 			if err != nil {
 				return re.UnauthorizedError(err.Error(), nil)
 			}
-			RecordExtensionVersion(app, re.Request.Header.Get(ExtensionVersionHeader), tokRec.GetString("label"))
+			if readOnly {
+				RecordExtensionVersionReadOnly(app, re.Request.Header.Get(ExtensionVersionHeader), tokRec.GetString("label"))
+			} else {
+				RecordExtensionVersion(app, re.Request.Header.Get(ExtensionVersionHeader), tokRec.GetString("label"))
+			}
 			re.Response.Header().Set("Cache-Control", "no-store")
 			if re.Request.Method == http.MethodHead {
 				return re.NoContent(http.StatusOK)
@@ -239,15 +252,28 @@ func Register(app core.App, ctx appserver.RegisterContext) error {
 
 		// PII-free enrichment queue for opt-in Chrome extension Autopilot (X-Echo-Ingest-Token or owner auth).
 		enrichmentQueueHandler := func(re *core.RequestEvent) error {
+			readOnly := re.Request.Method == http.MethodGet || re.Request.Method == http.MethodHead
 			tokenLabel := ""
 			if re.Auth == nil {
-				tokRec, err := AuthenticateIngestToken(app, re.Request.Header.Get(IngestTokenHeader))
+				var (
+					tokRec *core.Record
+					err    error
+				)
+				if readOnly {
+					tokRec, err = AuthenticateIngestTokenReadOnly(app, re.Request.Header.Get(IngestTokenHeader))
+				} else {
+					tokRec, err = AuthenticateIngestToken(app, re.Request.Header.Get(IngestTokenHeader))
+				}
 				if err != nil {
 					return re.UnauthorizedError(err.Error(), nil)
 				}
 				tokenLabel = tokRec.GetString("label")
 			}
-			RecordExtensionVersion(app, re.Request.Header.Get(ExtensionVersionHeader), tokenLabel)
+			if readOnly {
+				RecordExtensionVersionReadOnly(app, re.Request.Header.Get(ExtensionVersionHeader), tokenLabel)
+			} else {
+				RecordExtensionVersion(app, re.Request.Header.Get(ExtensionVersionHeader), tokenLabel)
+			}
 			re.Response.Header().Set("Cache-Control", "no-store")
 			if re.Request.Method == http.MethodHead {
 				return re.NoContent(http.StatusOK)

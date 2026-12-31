@@ -391,3 +391,38 @@ export function sanitizeAutopilotConfig(
         : base.downloadMedia,
   };
 }
+
+/**
+ * Returns true if any open browser tab matches the origin of serverUrl.
+ * Used to avoid waking a sleeping Drop VM for pending-refresh checks when
+ * the user is browsing WhatsApp Web without an open Echo UI tab.
+ */
+export function tabsMatchOrigin(
+  tabs: ReadonlyArray<{ url?: string; pendingUrl?: string }>,
+  serverUrl: string,
+): boolean {
+  const trimmed = (serverUrl || "").trim();
+  if (!trimmed) return false;
+  let targetOrigin = "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return false;
+    }
+    targetOrigin = parsed.origin;
+  } catch {
+    return false;
+  }
+  for (const tab of tabs) {
+    const rawUrl = tab.url || tab.pendingUrl || "";
+    if (!rawUrl) continue;
+    try {
+      if (new URL(rawUrl).origin === targetOrigin) {
+        return true;
+      }
+    } catch {
+      // Ignore chrome://, about:, or malformed URLs.
+    }
+  }
+  return false;
+}

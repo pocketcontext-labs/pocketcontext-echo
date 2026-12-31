@@ -27,7 +27,7 @@ const (
 	extensionDownloadPath     = "/api/echo/extension.zip"
 	extensionBundleAssetPath  = "extension/bundle/extension.zip"
 	extensionInstallDir       = "~/.pocketcontext/extensions/" + extensionAppID
-	extensionSeenThrottle     = 5 * time.Minute
+	extensionSeenThrottle     = 1 * time.Hour
 	maxExtensionVersionLen    = 40
 )
 
@@ -106,8 +106,19 @@ func readExtensionClientStatus(app core.App) extensionClientStatus {
 }
 
 // RecordExtensionVersion persists the last-seen Chrome extension version in echo_settings,
-// throttled to avoid redundant SQLite writes unless the version changed or seen_at is older than 5 minutes.
+// throttled to avoid redundant SQLite writes unless the version changed or seen_at is older than 1 hour.
 func RecordExtensionVersion(app core.App, version string, tokenLabel string) {
+	recordExtensionVersion(app, version, tokenLabel, true)
+}
+
+// RecordExtensionVersionReadOnly records the Chrome extension version only when
+// extension_client_status is missing or the version changed, performing zero SQLite writes
+// in steady state on read-only GET/HEAD routes.
+func RecordExtensionVersionReadOnly(app core.App, version string, tokenLabel string) {
+	recordExtensionVersion(app, version, tokenLabel, false)
+}
+
+func recordExtensionVersion(app core.App, version string, tokenLabel string, refreshSeenAt bool) {
 	if app == nil {
 		return
 	}
@@ -122,10 +133,15 @@ func RecordExtensionVersion(app core.App, version string, tokenLabel string) {
 	if err == nil && rec != nil {
 		var existing extensionClientStatus
 		if json.Unmarshal([]byte(strings.TrimSpace(rec.GetString("value_json"))), &existing) == nil {
-			if existing.Version == cleanVersion && existing.SeenAt != "" {
-				if seenAt, parseErr := time.Parse(time.RFC3339, existing.SeenAt); parseErr == nil {
-					if age := now.Sub(seenAt); age >= 0 && age < extensionSeenThrottle {
-						return
+			if existing.Version == cleanVersion {
+				if !refreshSeenAt {
+					return
+				}
+				if existing.SeenAt != "" {
+					if seenAt, parseErr := time.Parse(time.RFC3339, existing.SeenAt); parseErr == nil {
+						if age := now.Sub(seenAt); age >= 0 && age < extensionSeenThrottle {
+							return
+						}
 					}
 				}
 			}

@@ -9,6 +9,7 @@ import {
   sanitizeAutopilotConfig,
   sha256Hex,
   shouldSkipUnchangedChat,
+  tabsMatchOrigin,
   type TrackedChatEntry,
 } from "./autopilot";
 import { inspectSidebarRows, type DocumentLike, type ElementLike } from "./dom";
@@ -287,5 +288,43 @@ describe("shouldSkipUnchangedChat", () => {
         allOpts,
       ),
     ).toBe(false);
+  });
+});
+
+describe("tabsMatchOrigin", () => {
+  it("matches open or loading tabs sharing the Echo server origin", () => {
+    expect(
+      tabsMatchOrigin(
+        [
+          { url: "https://web.whatsapp.com/" },
+          { url: "https://echo.pocketcontext.store/#/chats/abc" },
+        ],
+        "https://echo.pocketcontext.store",
+      ),
+    ).toBe(true);
+
+    expect(
+      tabsMatchOrigin(
+        [{ pendingUrl: "http://127.0.0.1:8110/#/open-wa/chat/123" }],
+        "http://127.0.0.1:8110/",
+      ),
+    ).toBe(true);
+  });
+
+  it("returns false when only unrelated tabs are open or serverUrl is invalid", () => {
+    expect(
+      tabsMatchOrigin(
+        [
+          { url: "https://web.whatsapp.com/" },
+          { url: "chrome://extensions/" },
+          { url: "https://other.pocketcontext.store/" },
+          {},
+        ],
+        "https://echo.pocketcontext.store",
+      ),
+    ).toBe(false);
+
+    expect(tabsMatchOrigin([{ url: "https://echo.pocketcontext.store/" }], "")).toBe(false);
+    expect(tabsMatchOrigin([{ url: "https://echo.pocketcontext.store/" }], "not-a-url")).toBe(false);
   });
 });
