@@ -1300,6 +1300,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       diagnostics: diag,
       dedupCacheSize: seenFingerprints.size,
       circuitBreaker: detectWhatsAppCircuitBreaker(document),
+      hasPaneSide: Boolean(document.querySelector("#pane-side")),
     });
     return true;
   }

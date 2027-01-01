@@ -346,6 +346,34 @@ export function detectWhatsAppCircuitBreaker(doc: DocumentLike): string | null {
   return null;
 }
 
+export interface LiveWhatsAppHealth {
+  ok?: boolean;
+  hasPaneSide?: boolean;
+  circuitBreaker?: string | null;
+}
+
+/**
+ * Clears a stale `blocked` Autopilot state back to `idle` once the live
+ * WhatsApp Web tab confirms it is signed in (`#pane-side` present) and no
+ * circuit breaker is active. Returns `null` when no state change is needed.
+ */
+export function reconcileBlockedAutopilotState(
+  state: AutopilotState,
+  live: LiveWhatsAppHealth | null | undefined,
+  nowIso: string = new Date().toISOString(),
+): AutopilotState | null {
+  if (state.status !== "blocked") return null;
+  if (!live || live.ok !== true || !live.hasPaneSide) return null;
+  if (live.circuitBreaker) return null;
+  return {
+    ...state,
+    status: "idle",
+    blockedReason: "",
+    lastMessage: "Ready. Click Start to run Autopilot.",
+    lastActionAt: nowIso,
+  };
+}
+
 export function pruneAttempted(
   attempted: AttemptedMap,
   nowMs: number,

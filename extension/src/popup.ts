@@ -1,9 +1,10 @@
 import type { AutopilotConfig, AutopilotState, EnrichmentKind } from "./autopilot";
-import { derivePopupControls, safeRuntimeMessage } from "./kit";
+import { derivePopupControls, normalizeBackendUrl, openBackendTab, safeRuntimeMessage } from "./kit";
 import type { ExtensionConfig, ExtensionStatus, PassiveDiagnostics } from "./types";
 
 const enabledToggle = document.getElementById("enabledToggle") as HTMLInputElement;
 const enabledLabel = document.getElementById("enabledLabel") as HTMLSpanElement;
+const openEchoBtn = document.getElementById("openEchoBtn") as HTMLButtonElement;
 const queueCount = document.getElementById("queueCount") as HTMLSpanElement;
 const capturedCount = document.getElementById("capturedCount") as HTMLSpanElement;
 const upsertedCount = document.getElementById("upsertedCount") as HTMLSpanElement;
@@ -54,6 +55,7 @@ const kindCounts: Record<EnrichmentKind, HTMLSpanElement> = {
 let latestApConfig: AutopilotConfig | null = null;
 let latestApState: AutopilotState | null = null;
 let latestStatus: ExtensionStatus | null = null;
+let latestServerUrl = "";
 let latestTrackedCount = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let settingsOpen = false;
@@ -83,6 +85,7 @@ async function queryActiveWhatsAppDebug(): Promise<{
     diagnostics?: PassiveDiagnostics;
     dedupCacheSize?: number;
     circuitBreaker?: string | null;
+    hasPaneSide?: boolean;
     note?: string;
   } | null;
 }> {
@@ -97,6 +100,7 @@ async function queryActiveWhatsAppDebug(): Promise<{
     diagnostics?: PassiveDiagnostics;
     dedupCacheSize?: number;
     circuitBreaker?: string | null;
+    hasPaneSide?: boolean;
     note?: string;
   }>((resolve) => {
     chrome.tabs.sendMessage(tab.id!, { type: "ECHO_GET_DEBUG" }, (resp) => {
@@ -204,10 +208,16 @@ function renderState(res: {
   trackedCount?: number;
 }) {
   latestStatus = res.status;
+  latestServerUrl = res.config.serverUrl || "";
   latestTrackedCount = typeof res.trackedCount === "number" ? res.trackedCount : 0;
   const active = !res.config.paused;
   enabledToggle.checked = active;
   enabledLabel.textContent = active ? "Active" : "Paused";
+  const normalizedBackendUrl = normalizeBackendUrl(latestServerUrl);
+  openEchoBtn.disabled = !normalizedBackendUrl;
+  openEchoBtn.title = normalizedBackendUrl
+    ? `Open ${normalizedBackendUrl}`
+    : "Configure Echo Server URL in Settings first";
   if (document.activeElement !== serverUrl) {
     serverUrl.value = res.config.serverUrl || "";
   }
@@ -261,6 +271,15 @@ enabledToggle.addEventListener("change", () => {
       config: { paused: !enabledToggle.checked },
     });
     await refresh();
+  })();
+});
+
+openEchoBtn.addEventListener("click", (e) => {
+  void (async () => {
+    const res = await openBackendTab(latestServerUrl, {
+      forceNewTab: e.metaKey || e.ctrlKey || e.shiftKey,
+    });
+    if (!res.ok) setSettingsOpen(true);
   })();
 });
 

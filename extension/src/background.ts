@@ -1,6 +1,7 @@
 import {
   defaultAutopilotConfig,
   defaultAutopilotState,
+  reconcileBlockedAutopilotState,
   sanitizeAutopilotConfig,
   selectedKindsList,
   tabsMatchOrigin,
@@ -9,6 +10,7 @@ import {
   type AutopilotState,
   type EnrichmentItem,
   type EnrichmentKind,
+  type LiveWhatsAppHealth,
   type TrackedChatEntry,
   type TrackedChatsMap,
 } from "./autopilot";
@@ -699,6 +701,10 @@ function checkAndRunPendingRefreshes(tabId: number): Promise<void> {
       if (res.drawerCaptured) parts.push("info ✓");
       const suffix = parts.length > 0 ? ` (${parts.join(", ")})` : "";
       await mutateAutopilotState((s) => {
+        if (s.status === "blocked") {
+          s.status = "idle";
+          s.blockedReason = "";
+        }
         s.lastVisitedLabel = res.visitedLabel || "chat";
         s.lastActionAt = new Date().toISOString();
         s.lastMessage = `Refreshed mirror: ${res.visitedLabel || "chat"}${suffix} ✓`;
@@ -775,6 +781,40 @@ async function tripAutopilotCircuitBreaker(reason: string): Promise<AutopilotSta
   });
   await sendAbortToTab(prevTabId);
   return state;
+}
+
+function probeWhatsAppTabHealth(tabId: number): Promise<LiveWhatsAppHealth | null> {
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, { type: "ECHO_GET_DEBUG" }, (resp) => {
+      if (chrome.runtime.lastError || !resp || typeof resp !== "object") {
+        resolve(null);
+        return;
+      }
+      const r = resp as LiveWhatsAppHealth;
+      resolve({
+        ok: Boolean(r.ok),
+        hasPaneSide: Boolean(r.hasPaneSide),
+        circuitBreaker: typeof r.circuitBreaker === "string" ? r.circuitBreaker : null,
+      });
+    });
+  });
+}
+
+async function reconcileStaleBlockedState(preferredTabId: number | null = null): Promise<AutopilotState> {
+  const current = await getAutopilotState();
+  if (current.status !== "blocked") return current;
+  const tabId = await findWhatsAppTab(preferredTabId ?? current.tabId);
+  if (tabId === null) return current;
+  const live = await probeWhatsAppTabHealth(tabId);
+  const next = reconcileBlockedAutopilotState(current, live);
+  if (!next) return current;
+  return mutateAutopilotState((s) => {
+    if (s.status !== "blocked") return;
+    s.status = next.status;
+    s.blockedReason = next.blockedReason;
+    s.lastMessage = next.lastMessage;
+    s.lastActionAt = next.lastActionAt;
+  });
 }
 
 async function finishAutopilot(message: string): Promise<AutopilotState> {
@@ -1176,6 +1216,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "ECHO_CHECK_PENDING_REFRESH") {
     const tid = sender.tab?.id;
     if (tid !== undefined) {
+      void reconcileStaleBlockedState(tid);
       void checkAndRunPendingRefreshes(tid);
     }
     sendResponse({ ok: true });
@@ -1218,7 +1259,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         getConfig(),
         getStatus(),
         getAutopilotConfig(),
-        getAutopilotState(),
+        reconcileStaleBlockedState(),
         getTrackedChats(),
       ]).then(([config, status, autopilotConfig, autopilotState, trackedChats]) => ({
         ok: true,

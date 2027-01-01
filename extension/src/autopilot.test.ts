@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ATTEMPTED_TTL_MS,
   defaultAutopilotConfig,
+  defaultAutopilotState,
   detectWhatsAppCircuitBreaker,
   hashChatTitle,
   normalizeTitleForHash,
   pruneAttempted,
+  reconcileBlockedAutopilotState,
   sanitizeAutopilotConfig,
   sha256Hex,
   shouldSkipUnchangedChat,
@@ -89,6 +91,53 @@ describe("detectWhatsAppCircuitBreaker", () => {
 
   it("returns null on normal signed-in WhatsApp Web session", () => {
     expect(detectWhatsAppCircuitBreaker(makeMockDoc({ hasPaneSide: true }))).toBeNull();
+  });
+});
+
+describe("reconcileBlockedAutopilotState", () => {
+  it("clears stale blocked state when live WhatsApp tab is signed in with no circuit breaker", () => {
+    const blocked = {
+      ...defaultAutopilotState("2027-01-01"),
+      status: "blocked" as const,
+      blockedReason: "Circuit breaker: WhatsApp Web is active in another window.",
+      lastMessage: "Circuit breaker: WhatsApp Web is active in another window.",
+    };
+    const next = reconcileBlockedAutopilotState(
+      blocked,
+      { ok: true, hasPaneSide: true, circuitBreaker: null },
+      "2027-01-01T08:20:00.000Z",
+    );
+    expect(next).not.toBeNull();
+    expect(next?.status).toBe("idle");
+    expect(next?.blockedReason).toBe("");
+    expect(next?.lastActionAt).toBe("2027-01-01T08:20:00.000Z");
+  });
+
+  it("keeps blocked state when circuit breaker is still active or tab is not ready", () => {
+    const blocked = {
+      ...defaultAutopilotState("2027-01-01"),
+      status: "blocked" as const,
+      blockedReason: "Circuit breaker: WhatsApp Web is active in another window.",
+    };
+    expect(
+      reconcileBlockedAutopilotState(blocked, {
+        ok: true,
+        hasPaneSide: true,
+        circuitBreaker: "Circuit breaker: WhatsApp Web is active in another window.",
+      }),
+    ).toBeNull();
+    expect(
+      reconcileBlockedAutopilotState(blocked, { ok: true, hasPaneSide: false, circuitBreaker: null }),
+    ).toBeNull();
+    expect(reconcileBlockedAutopilotState(blocked, { ok: false, hasPaneSide: true, circuitBreaker: null })).toBeNull();
+    expect(reconcileBlockedAutopilotState(blocked, null)).toBeNull();
+  });
+
+  it("ignores non-blocked states", () => {
+    const idle = defaultAutopilotState("2027-01-01");
+    const running = { ...idle, status: "running" as const };
+    expect(reconcileBlockedAutopilotState(idle, { ok: true, hasPaneSide: true, circuitBreaker: null })).toBeNull();
+    expect(reconcileBlockedAutopilotState(running, { ok: true, hasPaneSide: true, circuitBreaker: null })).toBeNull();
   });
 });
 

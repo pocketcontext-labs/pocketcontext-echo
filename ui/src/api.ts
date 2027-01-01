@@ -308,8 +308,7 @@ async function authedJSON<T>(
     body: body !== undefined ? JSON.stringify(body) : undefined,
     credentials: "same-origin",
     keepalive: opts.keepalive,
-    maxAttempts: opts.retry ? 3 : 1,
-    baseDelayMs: 350,
+    ...(opts.retry ? {} : { maxAttempts: 1 }),
   });
 
   const text = await resp.text();
